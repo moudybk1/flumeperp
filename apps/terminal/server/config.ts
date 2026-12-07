@@ -41,7 +41,7 @@ export const config = {
   pacificaFees: { takerBps: num(env.PACIFICA_TAKER_FEE_BPS, 4), makerBps: num(env.PACIFICA_MAKER_FEE_BPS, 1.5) },
   pacificaBuilderCode: env.PACIFICA_BUILDER_CODE || null,
   pacificaBuilderFeeBps: num(env.PACIFICA_BUILDER_FEE_BPS, 2),
-  rpcUrl: env.SOLANA_RPC_URL ?? 'https://api.mainnet-beta.solana.com',
+  rpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
   priorityMicroLamports: num(env.SOLANA_PRIORITY_MICROLAMPORTS, 20_000),
   phoenixFeePayer: env.PHOENIX_FEE_PAYER_SECRET || null, // operator pays delegate fees when set
   paperBalanceUsd: num(env.PAPER_BALANCE_USD, 1000),
