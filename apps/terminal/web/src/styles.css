@@ -248,20 +248,55 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 .app-terminal { height: 100dvh; }
 .main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
-.topbar { display: flex; align-items: center; gap: 20px; height: 52px; padding: 0 16px; border-bottom: 1px solid var(--line); flex: none; }
-.topbar-logo { display: flex; flex: none; }
-.topnav { display: flex; gap: 2px; margin-right: auto; overflow-x: auto; scrollbar-width: none; }
-.topnav a { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--radius-md); color: var(--flume-text-secondary); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: color 150ms, background 150ms; }
-.topnav a:hover { color: var(--flume-text); background: var(--card); }
-.topnav a[aria-current='page'] { color: var(--flume-text); background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong); }
-.topbar-right { display: flex; align-items: center; gap: 10px; white-space: nowrap; flex: none; }
-.topbar-right > .flume-badge { height: 22px; }
-.topbar-equity { display: flex; align-items: baseline; gap: 8px; padding: 0 6px; }
-.topbar-equity small { color: var(--flume-text-muted); font-size: 12px; }
-.topbar-equity b { font-size: 13px; font-weight: 600; }
-.kill-btn, .signin-btn { min-height: 0; height: 32px; padding: 0 14px; font-size: 13px; }
-.kill-btn { border-color: var(--flume-danger-border); font-size: 12px; letter-spacing: 0.08em; }
-.wallet-chip { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--card); }
+/* Header (brand spec §1.1): surface bar, route tabs with a 2px cyan indicator on the bottom edge,
+   then mode, equity, Kill and the wallet on the right. */
+.topbar { display: flex; align-items: center; gap: 20px; height: var(--header-h); padding: 0 14px 0 20px; border-bottom: 1px solid var(--line); background: var(--card); flex: none; }
+.topbar-logo { display: flex; align-items: center; flex: none; height: 24px; padding-right: 20px; border-right: 1px solid var(--line-strong); }
+.topnav { display: flex; align-self: stretch; gap: 2px; margin-right: auto; overflow-x: auto; scrollbar-width: none; }
+.topnav a { position: relative; display: inline-flex; align-items: center; padding: 0 12px; color: var(--flume-text-muted); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: color 150ms; }
+.topnav a::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 2px 2px 0 0; background: transparent; transition: background 150ms; }
+.topnav a:hover { color: var(--flume-text); }
+.topnav a:hover::after { background: var(--line-strong); }
+.topnav a[aria-current='page'] { color: var(--flume-text); }
+.topnav a[aria-current='page']::after { background: var(--flume-accent); }
+.topnav a:focus-visible { box-shadow: inset 0 0 0 2px var(--flume-accent); border-radius: var(--radius-sm); }
+
+.topbar-right { display: flex; align-items: center; gap: 16px; white-space: nowrap; flex: none; }
+.mode-pill { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 10px 0 9px; border: 1px solid; border-radius: var(--radius-pill); font-size: 12px; font-weight: 600; cursor: default; }
+.mode-pill i { position: relative; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.mode-pill.is-live { color: var(--flume-ok); background: var(--flume-ok-soft); border-color: var(--flume-ok-border); }
+.mode-pill.is-live i::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: currentColor; animation: live-ping 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+.mode-pill.is-paper { color: var(--flume-warn); background: var(--flume-warn-soft); border-color: var(--flume-warn-border); }
+@keyframes live-ping { 0% { transform: scale(1); opacity: 0.7; } 70%, 100% { transform: scale(2.8); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mode-pill.is-live i::after { animation: none; } }
+
+.topbar-stat { display: grid; gap: 1px; line-height: 1.25; text-align: right; cursor: default; }
+.topbar-stat small { color: var(--flume-text-muted); font-size: 11px; }
+.topbar-stat b { font-size: 13px; font-weight: 600; }
+.topbar-sep { width: 1px; height: 24px; background: var(--line-strong); }
+
+.kill-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--flume-danger-border); border-radius: var(--radius-md); background: transparent; color: #FCA5A5; font: 600 13px var(--font-ui); cursor: pointer; transition: background var(--ease-fast), border-color var(--ease-fast), color var(--ease-fast); }
+.kill-btn svg { width: 15px; height: 15px; }
+.kill-btn:hover:not(:disabled) { background: var(--flume-danger); border-color: var(--flume-danger); color: #FFFFFF; }
+.kill-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.signin-btn { min-height: 0; height: 32px; padding: 0 14px 0 12px; }
+.signin-btn svg { width: 15px; height: 15px; }
+
+.wallet-menu { position: relative; }
+.wallet-btn { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 9px 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--flume-text); font-size: 12.5px; cursor: pointer; transition: background var(--ease-fast), border-color var(--ease-fast); }
+.wallet-btn:hover, .wallet-btn[aria-expanded='true'] { background: var(--flume-surface-hover); border-color: #34425A; }
+.wallet-btn > img, .wallet-btn > svg:first-child { width: 20px; height: 20px; flex: none; border-radius: 5px; }
+.wallet-btn > svg:first-child { padding: 2px; color: var(--flume-text-secondary); }
+.wallet-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 50; width: 264px; padding: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--raised); box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3); transform-origin: top right; animation: pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+@media (prefers-reduced-motion: reduce) { .wallet-pop { animation: none; } }
+.wallet-pop-head { display: grid; gap: 4px; margin-bottom: 4px; padding: 8px 10px 10px; border-bottom: 1px solid var(--line); white-space: normal; }
+.wallet-pop-head small { color: var(--flume-text-muted); font-size: 11.5px; }
+.wallet-pop-head .num { color: var(--flume-text-secondary); font-size: 11.5px; line-height: 1.5; word-break: break-all; }
+.wallet-pop [role='menuitem'] { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--flume-text-secondary); font: 500 13px var(--font-ui); text-align: left; text-decoration: none; cursor: pointer; }
+.wallet-pop [role='menuitem'] svg { width: 15px; height: 15px; color: var(--flume-text-muted); }
+.wallet-pop [role='menuitem']:hover, .wallet-pop [role='menuitem']:focus-visible { background: var(--flume-surface-hover); color: var(--flume-text); }
+.wallet-pop [role='menuitem'].danger, .wallet-pop [role='menuitem'].danger svg { color: #FCA5A5; }
 .stopped-banner { padding: 10px 16px; border-bottom: 1px solid var(--flume-danger); background: var(--flume-danger-soft); color: #FECACA; font-size: 13px; font-weight: 500; flex: none; }
 .stopped-banner a { color: #FECACA; }
 
@@ -765,15 +800,16 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 
 @media (max-width: 1200px) {
   .grid-1-2 { grid-template-columns: minmax(0, 1fr); }
-  .topbar-equity small { display: none; }
+  .topbar-today { display: none; }
 }
 @media (max-width: 1023px) {
   .app-terminal { height: auto; }
-  .topbar { position: sticky; top: 0; z-index: 20; gap: 12px; padding: 0 12px; background: var(--ground); }
-  .topnav { order: 3; position: fixed; left: 0; right: 0; top: 52px; z-index: 19; padding: 6px 8px; background: var(--ground); border-bottom: 1px solid var(--line); }
-  .main { padding-top: 48px; }
-  .topbar-equity { display: none; }
-  .topbar-right { gap: 8px; }
+  .topbar { position: sticky; top: 0; z-index: 20; gap: 10px; padding: 0 12px; }
+  .topbar-logo { padding-right: 0; border-right: 0; }
+  .topnav { order: 3; position: fixed; left: 0; right: 0; top: var(--header-h); z-index: 19; height: 44px; padding: 0 4px; background: var(--card); border-bottom: 1px solid var(--line); }
+  .main { padding-top: 44px; }
+  .topbar-stat, .topbar-sep { display: none; }
+  .topbar-right { gap: 8px; margin-left: auto; }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .page { padding: 16px 12px 96px; }
@@ -782,7 +818,7 @@ h1, h2, h3, p, ol, ul { margin: 0; }
   .marketbar { flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; }
   .stats { flex-basis: 100%; }
   .stat:first-child { padding-left: 0; border-left: 0; }
-  .mtabs { display: flex; position: sticky; top: 100px; z-index: 15; height: 44px; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); }
+  .mtabs { display: flex; position: sticky; top: calc(var(--header-h) + 44px); z-index: 15; height: 44px; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); }
   .mtabs .ptab { flex: 1; justify-content: center; font-size: 14px; }
   .area-chart { height: 62vh; min-height: 380px; }
   .area-book { height: 66vh; min-height: 460px; }
@@ -793,6 +829,15 @@ h1, h2, h3, p, ol, ul { margin: 0; }
   .mbar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--ground); }
   .mbar[data-hidden='true'] { display: none; }
   .toasts { bottom: 84px; }
+}
+@media (max-width: 520px) {
+  /* Phones: Kill keeps its icon and label for screen readers; the wallet's address lives in its menu. */
+  .kill-btn { width: 34px; padding: 0; justify-content: center; }
+  .kill-btn span { display: none; }
+}
+@media (max-width: 400px) {
+  .wallet-btn .num { display: none; }
+  .wallet-btn { gap: 6px; padding: 0 8px 0 6px; }
 }
 
 /* ── Solana Wallet Adapter modal, in Flume's tokens ───────────────────── */

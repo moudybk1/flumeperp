@@ -9,6 +9,7 @@ import { api, fmtUsd, shortAddr, VENUE_NAMES, type Me } from './api.ts';
 import { AppProvider, useApp } from './store.tsx';
 import { useFlumeWallet, walletErrors, WalletProviders } from './wallet.ts';
 import { b58 } from './b58.ts';
+import { Chevron } from './ui.tsx';
 import { TradePage } from './pages/trade.tsx';
 import { AgenticPage } from './pages/agentic.tsx';
 import { VenuesPage } from './pages/venues.tsx';
@@ -35,6 +36,8 @@ function Shell() {
     go(to);
   };
   const feeds = markets?.[0]?.venues.map((v) => ({ venue: v.venue, live: markets.every((m) => m.venues.find((x) => x.venue === v.venue)?.live) })) ?? [];
+  const live = config?.mode === 'live';
+  const today = account ? account.day.equity - account.day.startEquity : 0;
 
   async function kill() {
     if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
@@ -59,20 +62,37 @@ function Shell() {
           ))}
         </nav>
         <div className="topbar-right">
-          <span className={`flume-badge ${config?.mode === 'live' ? 'flume-badge--live' : 'flume-badge--paper'}`} title={config?.mode === 'live' ? 'Real funds' : 'Real books from both venues, simulated fills'}>
-            {config?.mode === 'live' ? 'Live' : 'Paper'}
-          </span>
-          <span className="topbar-equity">
-            <small>Equity</small>
-            <b className="num">{fmtUsd(account?.equityUsd)}</b>
-          </span>
-          <button type="button" className="flume-btn flume-btn--kill kill-btn" onClick={kill} disabled={!account || !!killed} title="Cancel every order and close every position on both venues">
-            Kill
-          </button>
+          {config && (
+            <span className={`mode-pill ${live ? 'is-live' : 'is-paper'}`} title={live ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
+              <i aria-hidden="true" />
+              {live ? 'Live' : 'Paper'}
+            </span>
+          )}
+          {account && (
+            <>
+              <span className="topbar-stat">
+                <small>Equity</small>
+                <b className="num">{fmtUsd(account.equityUsd)}</b>
+              </span>
+              <span className="topbar-stat topbar-today" title="Change in equity since 00:00 UTC">
+                <small>Today</small>
+                <b className={`num ${today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}`}>
+                  {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}
+                  {fmtUsd(Math.abs(today))}
+                </b>
+              </span>
+              <span className="topbar-sep" aria-hidden="true" />
+              <button type="button" className="kill-btn" onClick={kill} disabled={!!killed} title="Cancel every order and close every position on both venues" aria-label="Kill: cancel every order and close every position">
+                <StopIcon />
+                <span>Kill</span>
+              </button>
+            </>
+          )}
           {me?.wallet ? (
-            <WalletChip wallet={me.wallet} />
+            <WalletMenu wallet={me.wallet} />
           ) : (
             <button type="button" className="flume-btn flume-btn--primary signin-btn" onClick={signIn.start} disabled={signIn.busy}>
+              <WalletIcon />
               {signIn.busy ? 'Check your wallet…' : 'Sign in'}
             </button>
           )}
@@ -116,10 +136,38 @@ function Shell() {
   );
 }
 
-function WalletChip({ wallet }: { wallet: string }) {
+/** The signed-in wallet: its own icon and short address, opening a menu to copy it, look it up or sign out. */
+function WalletMenu({ wallet }: { wallet: string }) {
   const { reconnect, toast } = useApp();
   const w = useFlumeWallet();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const same = w.address === wallet; // the extension may be on another account than the one signed in
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+
+  async function copy() {
+    setOpen(false);
+    try {
+      await navigator.clipboard.writeText(wallet);
+      toast('Address copied.');
+    } catch {
+      toast('The browser did not allow copying.', 'warn');
+    }
+  }
   async function out() {
+    setOpen(false);
     try {
       await api('/auth/logout', {});
       await w.disconnect();
@@ -130,14 +178,46 @@ function WalletChip({ wallet }: { wallet: string }) {
     }
   }
   return (
-    <span className="wallet-chip">
-      <span className="num">{shortAddr(wallet)}</span>
-      <button type="button" className="link-btn" onClick={out}>
-        Sign out
+    <div className="wallet-menu" ref={box}>
+      <button type="button" className="wallet-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} title={wallet}>
+        {same && w.walletIcon ? <img src={w.walletIcon} alt="" /> : <WalletIcon />}
+        <span className="num">{shortAddr(wallet)}</span>
+        <Chevron />
       </button>
-    </span>
+      {open && (
+        <div className="wallet-pop" role="menu">
+          <div className="wallet-pop-head">
+            <small>{same && w.walletName ? `Signed in with ${w.walletName}` : 'Signed in'}</small>
+            <span className="num">{wallet}</span>
+          </div>
+          <button type="button" role="menuitem" onClick={copy}>
+            <CopyIcon />
+            Copy address
+          </button>
+          <a role="menuitem" href={`https://solscan.io/account/${wallet}`} target="_blank" rel="noreferrer" onClick={() => setOpen(false)}>
+            <ExternalIcon />
+            View on Solscan
+          </a>
+          <button type="button" role="menuitem" className="danger" onClick={out}>
+            <SignOutIcon />
+            Sign out
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
+
+const icon = (d: string) => () => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+const StopIcon = icon('M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 8h4.5');
+const WalletIcon = icon('M2 5.25A1.5 1.5 0 0 1 3.5 3.75h9A1.5 1.5 0 0 1 14 5.25v6.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.75zM14 7.25h-2.75a1.25 1.25 0 0 0 0 2.5H14M4 3.75l6.5-2v2');
+const CopyIcon = icon('M5.75 5.75h7.5v7.5h-7.5zM10.25 5.75v-3h-7.5v7.5h3');
+const ExternalIcon = icon('M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.25 9.5v3.75h-8.5v-8.5H6.5');
+const SignOutIcon = icon('M6.25 2.75h-3.5v10.5h3.5M10.5 5.25 13.25 8l-2.75 2.75M13.25 8H6.5');
 
 /**
  * Sign In With Solana through the wallet adapter: "Sign in" opens the adapter's wallet modal; once a

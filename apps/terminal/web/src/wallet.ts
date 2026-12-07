@@ -53,6 +53,7 @@ export function useFlumeWallet() {
     connected: w.connected,
     connecting: w.connecting,
     walletName: w.wallet?.adapter.name ?? null,
+    walletIcon: w.wallet?.adapter.icon ?? null, // the wallet's own logo, a data: URI
     /** False for a wallet picked in the modal that this browser does not have: the adapter never connects it. */
     ready: w.wallet?.readyState === WalletReadyState.Installed || w.wallet?.readyState === WalletReadyState.Loadable,
     unselect: () => w.select(null),
