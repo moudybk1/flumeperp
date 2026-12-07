@@ -228,6 +228,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, { ok: out.every((f) => f.live), feeds: out });
   }
   if (key === 'GET /api/markets') return json(res, 200, markets());
+  // Market data too: one model answer per market per ten minutes for everyone, so a first visit needs no session.
+  if (key === 'GET /api/agent/read') return json(res, 200, await insight(symOf(q.get('sym'))));
   const one = path.match(/^\/api\/markets\/([A-Za-z]+)$/);
   if (method === 'GET' && one) return json(res, 200, marketView(feeds, symOf(one[1]), intOf(q.get('depth') ?? undefined, 'depth', 1, 50, 10)));
   if (key === 'GET /api/route') {
@@ -406,7 +408,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       }),
     );
   }
-  if (key === 'GET /api/agent/read') return json(res, 200, await insight(symOf(q.get('sym'))));
   if (key === 'POST /api/plans/agent') {
     const b = await readJson(req);
     if (b.bias !== 'long' && b.bias !== 'short') throw invalid('Bias must be long or short.', 'bias');
