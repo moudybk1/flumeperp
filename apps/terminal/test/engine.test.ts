@@ -155,6 +155,8 @@ test('sign-in: the message names the domain and nonce; base58 and base64 signatu
   const a = auth.nonce(kp.address);
   assert.match(a.message, /^localhost:8787 wants you to sign in with your Solana account:\n/);
   assert.match(a.message, new RegExp(`Nonce: ${a.nonce}\\n`));
+  assert.match(a.nonce, /^[A-Za-z0-9]{8,}$/); // wallets reject a SIWS nonce with any other character
+  assert.doesNotMatch(a.message, /Chain ID/); // wallets refuse a Chain ID that differs from their own network
   assert.equal(auth.verifySignIn(a.nonce, b58encode(sign(a.message))).user.wallet, kp.address);
   assert.throws(() => auth.verifySignIn(a.nonce, b58encode(sign(a.message))), /unknown or was already used/);
   const b = auth.nonce(kp.address);

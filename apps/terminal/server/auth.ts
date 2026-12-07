@@ -34,12 +34,14 @@ export function nonce(address: string, origin = config.origin) {
   const now = Date.now();
   for (const [k, v] of nonces) if (v.expires < now) nonces.delete(k);
   if (nonces.size >= MAX_PENDING) throw new AuthError(429, 'rate_limited', 'Too many sign-in requests. Wait a minute.');
-  const n = randomBytes(16).toString('base64url');
+  const n = randomBytes(16).toString('hex'); // SIWS nonces are alphanumeric: wallets refuse base64url's - and _
   const host = new URL(origin).host;
+  // No Chain ID line (optional in SIWS): wallets compare it with the network they are set to and refuse
+  // the request on any mismatch, and a sign-in moves nothing on chain.
   const message =
     `${host} wants you to sign in with your Solana account:\n${address}\n\n` +
     `Sign in to Flume. This costs no fee and moves no funds.\n\n` +
-    `URI: ${origin}\nVersion: 1\nChain ID: mainnet\nNonce: ${n}\n` +
+    `URI: ${origin}\nVersion: 1\nNonce: ${n}\n` +
     `Issued At: ${new Date(now).toISOString()}\nExpiration Time: ${new Date(now + NONCE_MS).toISOString()}`;
   nonces.set(n, { address, message, expires: now + NONCE_MS });
   return { nonce: n, message };
