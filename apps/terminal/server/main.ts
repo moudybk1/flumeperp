@@ -147,9 +147,16 @@ const limitOf = (v: string | null) => intOf(v ?? undefined, 'limit', 1, 500, 50)
 const leverageOf = (v: unknown, s: Session) => intOf(v, 'leverage', 1, 20, s.settings().leverage);
 
 // Rate limit for sign-in: 30 per IP per minute.
+// Behind a proxy on the same machine (Caddy, deploy/) every request comes from loopback: the client is then
+// the last X-Forwarded-For hop, the one that proxy wrote. Only a loopback peer is trusted with the header.
+const clientIp = (req: IncomingMessage) => {
+  const peer = req.socket.remoteAddress ?? '?';
+  const fwd = req.headers['x-forwarded-for'];
+  return /^(127\.|::1$|::ffff:127\.)/.test(peer) && typeof fwd === 'string' ? fwd.split(',').at(-1)!.trim() : peer;
+};
 const authHits = new Map<string, number[]>();
 function authLimit(req: IncomingMessage) {
-  const ip = req.socket.remoteAddress ?? '?';
+  const ip = clientIp(req);
   const now = Date.now();
   const hits = (authHits.get(ip) ?? []).filter((t) => now - t < 60_000);
   if (hits.length >= 30) throw new HttpError(429, 'rate_limited', 'Too many sign-in attempts. Wait a minute.');

@@ -1,0 +1,19 @@
+[Unit]
+Description=Flume website
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=flume
+WorkingDirectory=/srv/flume/apps/website
+ExecStart=/srv/flume/apps/website/node_modules/.bin/next start -H 127.0.0.1 -p 3000
+Restart=always
+RestartSec=2
+
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

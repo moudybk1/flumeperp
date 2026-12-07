@@ -1,0 +1,28 @@
+[Unit]
+Description=Flume terminal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=flume
+WorkingDirectory=/srv/flume/apps/terminal
+Environment=NODE_ENV=production
+# The database lives outside the checkout; systemd creates it, owned by flume, 0700.
+Environment=DATA_DIR=/var/lib/flume
+StateDirectory=flume
+StateDirectoryMode=0700
+# Everything else comes from apps/terminal/.env (chmod 600). The web app is built at deploy time, not here.
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/main.ts
+Restart=always
+RestartSec=2
+# On SIGTERM the server stops its sessions and closes the database itself.
+TimeoutStopSec=15
+
+# It holds sealed venue keys: it can write only its data directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
