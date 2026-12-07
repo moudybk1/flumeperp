@@ -17,7 +17,7 @@ export function TradePage() {
   const [side, setSide] = useState<Side>('buy');
   const [mobile, setMobile] = useState<'chart' | 'book' | 'trade'>('chart');
   useEffect(() => {
-    document.title = `${sym}-PERP · Flume`;
+    document.title = `${sym}-PERP | Flume`;
     history.replaceState(null, '', `${location.pathname}?m=${sym}`);
   }, [sym]);
 

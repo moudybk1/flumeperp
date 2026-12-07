@@ -38,6 +38,9 @@ function Shell() {
   const feeds = markets?.[0]?.venues.map((v) => ({ venue: v.venue, live: markets.every((m) => m.venues.find((x) => x.venue === v.venue)?.live) })) ?? [];
   const live = config?.mode === 'live';
   const today = account ? account.day.equity - account.day.startEquity : 0;
+  useEffect(() => {
+    if (page.path !== '/') document.title = `${page.label} | Flume`; // Trade titles itself by market
+  }, [page]);
 
   async function kill() {
     if (!confirm('Kill: cancel every order and close every position on every venue?')) return;

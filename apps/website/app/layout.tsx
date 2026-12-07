@@ -8,7 +8,7 @@ const display = Space_Grotesk({ subsets: ['latin'], weight: ['600', '700'], vari
 const ui = Inter({ subsets: ['latin'], variable: '--font-inter' });
 const mono = JetBrains_Mono({ subsets: ['latin'], weight: ['400', '600', '700'], variable: '--font-jetbrains' });
 
-const title = 'Flume — One Terminal for Solana Perps';
+const title = 'Flume | One Terminal for Solana Perps';
 
 export const metadata: Metadata = {
   metadataBase: SITE_URL ? new URL(SITE_URL) : null,
