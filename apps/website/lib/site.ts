@@ -1,7 +1,7 @@
 // Every outbound link on the site. Replace the '#' values before launch.
 export const LINKS = {
   app: '#', // hosted paper-mode terminal
-  github: '#', // public repository
+  github: 'https://github.com/moudybk1/flumeperp', // public repository
   demo: '#', // demo video
   x: '#', // X / Twitter profile
 };

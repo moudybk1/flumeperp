@@ -1,50 +1,76 @@
-![Flume: every order, cheapest venue, after fees](flume-brand-identity/05-social-and-marketing/github-social-preview-1280x640.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="flume-brand-identity/02-logos/svg/flume-logo-horizontal-dark.svg">
+    <img alt="Flume" src="flume-brand-identity/02-logos/svg/flume-logo-horizontal-light.svg" width="300">
+  </picture>
+</p>
 
-# Flume
+<p align="center">
+  <a href="https://github.com/moudybk1/flumeperp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/moudybk1/flumeperp/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <img alt="Node.js 22.18 or later" src="https://img.shields.io/badge/node-%E2%89%A522.18-brightgreen.svg">
+</p>
 
-A perp trading terminal for Solana's two order-book venues, **Pacifica** and **Phoenix**. Every market
-order is priced on both books, fees included, and sent to the cheaper one. Beside manual trading, the
-**Agentic** page runs strategies that trade on their own from your own accounts: an AI-governed
-scalping agent, delta-neutral funding pairs and TWAP.
+Flume is a trading terminal for perpetual futures on Pacifica and Phoenix, the two order-book perp
+venues on Solana. It quotes every market order on both books with the taker fee included and sends it
+to whichever fills it cheaper, and it runs automated strategies from the same accounts while you trade
+by hand.
 
-Paper mode is the default: real order books from both venues, simulated fills, no keys. Live mode
-trades real funds on your own venue accounts.
+It starts in paper mode, which reads both venues' live order books and simulates the fills, so you can
+try all of it without keys or funds. Live mode trades from your own venue accounts, and Flume never
+takes custody of the money.
 
-## What it does
+![The Flume trade screen with SOL-PERP open](docs/images/trade.png)
 
-**Trade**
+## Features
 
-- Smart routing: each market order is quoted on both venues after the taker fee and within the
-  slippage limit, and goes where it fills cheapest. Or pin it to one venue.
-- Post-only limit orders on Pacifica.
-- Both books side by side, candles, trades, positions, open orders, fills and every routing decision.
-- Leverage for manual orders, 1 to 20x, set from the ticket.
+### Trading
 
-**Agentic**: strategies that run on the server, with the browser tab closed too
+- Market orders go to the venue with the better all-in price after fees, or to the venue you pick when
+  you want one leg of a hedge.
+- Limit orders rest on Pacifica as post-only.
+- The order book shows both venues merged or one at a time, beside the chart, recent trades and a log
+  of every routing decision with what it saved.
+- Leverage for manual orders is set from the order ticket, anywhere from 1x to 20x.
 
-- **Agentic Trade.** Your long or short bias, scalped. Code reads D1 and H4 (the close against a
-  sloping 20-bar EMA) and trades only while both point your way. It enters when a 1m, 5m or 15m close
-  sits two bar ranges past its 20-bar average, with a target and a stop three ranges out and a 48-bar
-  time stop. An LLM sums up D1, H4 and H1 before you start and, every 15 minutes, sets how much of
-  your size the next scalps may use: 0 to 1x, raised at most 0.25 per review. It never places an
-  order; when it is off, late or wrong, fixed rules answer instead.
-- **Delta-neutral.** Long on the venue where funding is lower, short where it is higher, opened in
-  matched slices. One stop loss closes both legs.
-- **TWAP.** A large order in even slices over minutes or hours, each slice routed to the cheaper venue.
-- Every plan has its own leverage, and the Trade tab marks the positions each plan manages.
+### Agentic strategies
 
-**Risk**
+The Agentic page runs strategies on the server, so they keep trading after you close the tab. Each
+plan carries its own leverage, and the trade screen labels the positions a plan is managing.
 
-- Max order, max position, daily loss limit and slippage, clamped to the operator's caps.
-- Kill: cancels every order, closes every position on both venues and stops every plan, in one click.
+**Agentic Trade** scalps a long or short bias on one market. The code checks the daily and four-hour
+charts and only trades while both trend your way, entering when a 1, 5 or 15-minute close stretches two
+average bar ranges past its 20-bar EMA. Each scalp gets a target and a stop three ranges out and is
+closed after 48 bars if neither is hit. Before you start, an LLM sums up the D1, H4 and H1 charts.
+Every 15 minutes after that it reviews the session and sets how much of your size the next scalps can
+use, raising it by at most a quarter per review. The model can shrink the size or pause new entries but
+never places an order, and when it doesn't answer in time the fixed rules decide instead.
 
-## How it fits together
+**Delta-neutral** pairs go long on one venue and short the same size on the other, opened in matched
+slices so price moves cancel out. With the long leg where funding is lower, which the setup recommends
+from live rates, the pair collects the funding gap, and a single stop loss closes both legs.
+
+**TWAP** splits a large order into even slices over minutes or hours and routes each slice to the
+cheaper venue at the moment it goes out.
+
+<p>
+  <img alt="The Agentic page with live data for each strategy" src="docs/images/agentic.png" width="49%">
+  <img alt="The market read step of the Agentic Trade setup" src="docs/images/market-read.png" width="49%">
+</p>
+
+### Risk controls
+
+Every opening order passes a check against your limits for order size, position size per market, daily
+loss and slippage, and the operator's caps bound what those limits can be. The Kill button cancels
+every order and closes every position on both venues, and it stops any plan that is running.
+
+## Architecture
 
 ```mermaid
 flowchart LR
   B[Browser<br/>React terminal] <-->|HTTP + event stream| S
-  subgraph S[Flume server, Node 22]
-    R[Router<br/>both books, fees in] --> G[Risk gate]
+  subgraph S[Flume server, Node.js]
+    R[Router<br/>both books, fees in] --> G[Risk check]
     P[Plans<br/>agent, pair, TWAP] --> G
     G --> C[Venue clients<br/>paper or live]
     A[Agent model<br/>market read, governor] -.->|size only| P
@@ -55,59 +81,74 @@ flowchart LR
   A -.-> L[LLM<br/>DeepSeek, Claude or Kimi]
 ```
 
-## Run it
+One Node.js process serves the API, the event stream that pushes live updates and the web app. Every
+order is written to the SQLite journal before it goes to a venue, and running plans save their state on
+each step, so a restart picks them up where they stopped.
 
-Needs Node 22.18 or later.
+## Getting started
+
+You need Node.js 22.18 or later.
 
 ```bash
 cd apps/terminal
 npm install
-cp .env.example .env   # every value is optional in paper mode
-npm start              # builds the web app, then serves http://localhost:8787
+cp .env.example .env
+npm start
 ```
 
-`npm run dev` rebuilds the web app and restarts the server on every change. `npm test` runs the engine
-tests, `npm run typecheck` checks the types, and `npm run smoke` runs read-only checks against both
-venues before any order. Markets default to SOL, BTC and ETH (`MARKETS`).
+Then open http://localhost:8787. Every setting in `.env` is optional in paper mode, and the markets
+default to SOL, BTC and ETH.
 
-The marketing site: `cd apps/website && npm install && npm run dev`.
+| Command | What it does |
+| --- | --- |
+| `npm start` | Builds the web app and starts the server |
+| `npm run dev` | Rebuilds the web app and restarts the server on every change |
+| `npm test` | Runs the engine tests |
+| `npm run typecheck` | Type-checks the server and the web app |
+| `npm run smoke` | Runs read-only checks against both venues before any order |
 
-### The agent's model
+The marketing site in `apps/website` is a separate Next.js app with its own [README](apps/website/README.md).
 
-Without a key the agent still trades, and fixed rules answer in the model's place. To turn the model
-on, set these in `apps/terminal/.env`:
+### Connecting an AI model
+
+Without an API key the agent runs on its fixed rules alone. To use a model, add its settings to
+`apps/terminal/.env` and restart the server.
 
 | Provider | Settings |
 | --- | --- |
 | DeepSeek | `LLM_PROVIDER=openai-compatible`, `LLM_BASE_URL=https://api.deepseek.com`, `LLM_MODEL=deepseek-flash`, `LLM_THINKING_OFF=yes`, `LLM_API_KEY` |
-| Claude | `LLM_API_KEY` (model `claude-opus-5-5` unless `LLM_MODEL` says otherwise) |
-| Kimi, or any OpenAI-compatible API | `LLM_PROVIDER=openai-compatible`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` |
+| Claude | `LLM_API_KEY`, with `claude-opus-5-5` as the model unless `LLM_MODEL` names another |
+| Kimi or another OpenAI-compatible API | `LLM_PROVIDER=openai-compatible`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` |
 
-`LLM_DAILY_CAP` (default 500) caps the model's answers per day.
+`LLM_DAILY_CAP` limits how many answers the server asks the model for in a day, 500 by default.
 
-### Live mode
+### Live trading
 
-Live trading needs `FLUME_MODE=live` and `ALLOW_REAL_FUNDS=yes` together, plus `FLUME_MASTER_KEY`
-(32 random bytes in base64) and `SESSION_SECRET`. Users sign in with their Solana wallet: a signed
-message, no transaction. On Pacifica, Flume trades with an agent key the user creates there, stored
-encrypted (AES-256-GCM) under the master key; it can be deleted on Pacifica at any time. On Phoenix,
-the user's wallet names a trading delegate, and withdrawals stay with the wallet. `.env.example`
-documents every setting.
+Live mode starts only when `FLUME_MODE=live` and `ALLOW_REAL_FUNDS=yes` are both set, together with a
+`FLUME_MASTER_KEY` of 32 random bytes in base64 and a `SESSION_SECRET`. People sign in by signing a
+message with their Solana wallet, which sends no transaction.
 
-## Repository
+On Pacifica, Flume trades through an agent key the user creates there and keeps it encrypted with
+AES-256-GCM under the master key, and the user can delete that key on Pacifica at any time. On Phoenix,
+the user's wallet appoints Flume as a trading delegate while withdrawals stay with the wallet.
+`.env.example` documents every setting.
 
-| Path | What |
+## Repository layout
+
+| Path | Contents |
 | --- | --- |
-| `apps/terminal` | The terminal. `server/`: HTTP API, event stream, router, risk, plans, agent and venue clients. `web/`: the React app, bundled with esbuild. |
-| `apps/website` | The marketing site (Next.js). |
-| `Flume-Docs` | Blueprint, MVP, PRD, security, API, user flow, database, go-to-market and infrastructure docs. |
-| `flume-brand-identity` | Brand book, logos, favicons, design tokens and social assets. |
+| `apps/terminal/server` | HTTP API, event stream, router, risk checks, plans, the agent and the venue clients |
+| `apps/terminal/web` | The React app, bundled with esbuild |
+| `apps/terminal/test` | Engine tests, run with Node's built-in test runner |
+| `apps/website` | The marketing site |
+| `Flume-Docs` | Product docs, from the blueprint and PRD to security, database and infrastructure |
+| `flume-brand-identity` | Brand book, logos, favicons, design tokens and social images |
 
 ## Disclaimer
 
-Trading perpetual futures carries risk of loss. The agent's triggers are plain chart rules and the
-model only sizes them; neither promises a profit. Flume never holds your funds.
+Trading perpetual futures can lose you money. The agent's entries come from simple chart rules and the
+model only adjusts their size, so nothing here promises a profit.
 
 ## License
 
-[MIT](LICENSE)
+MIT, see [LICENSE](LICENSE).

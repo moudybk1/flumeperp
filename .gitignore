@@ -9,7 +9,9 @@ dist/
 .env.*
 !.env.example
 
-# Local tooling
+# Local tooling and editor or agent files
 .DS_Store
 .claude/
-**/.impeccable/hook.cache.json
+**/.impeccable/
+apps/website/AGENTS.md
+apps/website/CLAUDE.md
