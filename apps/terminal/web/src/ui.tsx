@@ -1,0 +1,205 @@
+import type { ReactNode } from 'react';
+import { VENUE_NAMES, VENUE_SHORT, type Venue } from './api.ts';
+
+export const Chevron = () => (
+  <svg className="chev" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+    <path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** Token logos by market symbol, drawn on a 32px disc. */
+const TOKEN_ART: Record<string, ReactNode> = {
+  SOL: (
+    <>
+      <defs>
+        <linearGradient id="token-sol" x1="8.9" y1="22.1" x2="23.4" y2="9.9" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#9945FF" />
+          <stop offset="1" stopColor="#14F195" />
+        </linearGradient>
+      </defs>
+      <circle cx="16" cy="16" r="15.5" fill="#000" stroke="#2A3649" />
+      <path fill="url(#token-sol)" d="M11.4 9.9h12l-2.5 2.6h-12zM8.9 14.7h12l2.5 2.6h-12zM11.4 19.5h12l-2.5 2.6h-12z" />
+    </>
+  ),
+  BTC: (
+    <>
+      <circle cx="16" cy="16" r="16" fill="#F7931A" />
+      <path
+        fill="#FFF"
+        d="M23.189 14.02c.314-2.096-1.283-3.223-3.465-3.975l.708-2.84-1.728-.43-.69 2.765c-.454-.114-.92-.22-1.385-.326l.695-2.783L15.596 6l-.708 2.839c-.376-.086-.746-.17-1.104-.26l.002-.009-2.384-.595-.46 1.846s1.283.294 1.256.312c.7.175.826.638.805 1.006l-.806 3.235c.048.012.11.03.18.057l-.183-.045-1.13 4.532c-.086.212-.303.531-.793.41.018.025-1.256-.313-1.256-.313l-.858 1.978 2.25.561c.418.105.828.215 1.231.318l-.715 2.872 1.727.43.708-2.84c.472.127.93.245 1.378.357l-.706 2.828 1.728.43.715-2.866c2.948.558 5.164.333 6.097-2.333.752-2.146-.037-3.385-1.588-4.192 1.13-.26 1.98-1.003 2.207-2.538zm-3.95 5.538c-.533 2.147-4.148.986-5.32.695l.95-3.805c1.172.293 4.929.872 4.37 3.11zm.535-5.569c-.487 1.953-3.495.96-4.47.717l.86-3.45c.975.243 4.118.696 3.61 2.733z"
+      />
+    </>
+  ),
+  ETH: (
+    <>
+      <circle cx="16" cy="16" r="16" fill="#627EEA" />
+      <g fill="#FFF">
+        <path fillOpacity=".602" d="M16.498 4v8.87l7.497 3.35z" />
+        <path d="M16.498 4 9 16.22l7.498-3.35z" />
+        <path fillOpacity=".602" d="M16.498 21.968v6.027L24 17.616z" />
+        <path d="M16.498 27.995v-6.028L9 17.616z" />
+        <path fillOpacity=".2" d="m16.498 20.573 7.497-4.353-7.497-3.348z" />
+        <path fillOpacity=".602" d="m9 16.22 7.498 4.353v-7.701z" />
+      </g>
+    </>
+  ),
+};
+
+/** A market's token logo; a symbol without art gets its initial on a neutral disc. */
+export const TokenIcon = ({ sym, size = 20 }: { sym: string; size?: number }) => (
+  <svg className="token" width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+    {TOKEN_ART[sym] ?? (
+      <>
+        <circle cx="16" cy="16" r="16" fill="#2A3649" />
+        <text x="16" y="21.5" textAnchor="middle" fontSize="15" fontWeight="700" fill="#F4F6F9">
+          {sym[0]}
+        </text>
+      </>
+    )}
+  </svg>
+);
+
+/** Token logo and market name, for table cells. */
+export const Market = ({ sym, strong }: { sym: string; strong?: boolean }) => {
+  const Tag = strong ? 'b' : 'span';
+  return (
+    <Tag className="mkt">
+      <TokenIcon sym={sym} size={18} />
+      {sym}-PERP
+    </Tag>
+  );
+};
+
+export const Soon = () => <span className="soon">Soon</span>;
+
+export const VenueTag = ({ venue }: { venue: Venue }) => (
+  <span className={`venue-tag ${venue}`} title={VENUE_NAMES[venue]}>
+    {VENUE_SHORT[venue]}
+  </span>
+);
+
+/** A row of panel tabs; `tools` sit on the right of the header. */
+export function Tabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  tools,
+  label,
+}: {
+  tabs: { id: T; label: ReactNode; disabled?: boolean; name?: string }[];
+  value: T;
+  onChange: (id: T) => void;
+  tools?: ReactNode;
+  label: string;
+}) {
+  return (
+    <div className="phead">
+      <div role="tablist" aria-label={label} style={{ display: 'flex' }}>
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            className="ptab"
+            aria-selected={t.id === value}
+            disabled={t.disabled}
+            aria-label={t.name}
+            title={t.disabled ? 'Coming soon' : undefined}
+            onClick={() => onChange(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tools && <div className="phead-tools">{tools}</div>}
+    </div>
+  );
+}
+
+/** Pill buttons where one value is pressed. */
+export function Seg<T extends string>({
+  options,
+  value,
+  onChange,
+  label,
+  className = '',
+}: {
+  options: { id: T; label: ReactNode }[];
+  value: T;
+  onChange: (id: T) => void;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <div className={`seg ${className}`} role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.id} type="button" aria-pressed={o.id === value} onClick={() => onChange(o.id)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The market picker on forms: one pill per market, each with its token logo. */
+export const MarketSeg = ({ syms, value, onChange }: { syms: string[]; value: string; onChange: (s: string) => void }) => (
+  <Seg
+    label="Market"
+    className="full"
+    options={syms.map((s) => ({
+      id: s,
+      label: (
+        <>
+          <TokenIcon sym={s} size={16} />
+          {s}
+        </>
+      ),
+    }))}
+    value={value}
+    onChange={onChange}
+  />
+);
+
+/** The venue as a small mark: filled dot = Pacifica, ring = Phoenix. */
+export const VenueDot = ({ venue }: { venue: Venue }) => <i className={`vdot ${venue}`} title={VENUE_NAMES[venue]} aria-label={VENUE_NAMES[venue]} />;
+
+/** A titled card; `aside` sits right of the title. */
+export function Card({ title, aside, children, className = '' }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={`card ${className}`}>
+      {(title || aside) && (
+        <header className="card-head">
+          {title && <h2>{title}</h2>}
+          {aside && <div className="card-aside">{aside}</div>}
+        </header>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/** A labelled form field with an optional hint or error under it; `wide` spans the form's full width. */
+export function Field({ label, hint, error, wide, children }: { label: ReactNode; hint?: ReactNode; error?: string | null; wide?: boolean; children: ReactNode }) {
+  return (
+    <label className={`field${wide ? ' wide' : ''}`}>
+      <span className="field-label">{label}</span>
+      {children}
+      {error ? <span className="field-error">{error}</span> : hint ? <span className="field-hint">{hint}</span> : null}
+    </label>
+  );
+}
+
+export const Badge = ({ tone, children }: { tone?: 'ok' | 'warn' | 'bad' | 'cyan'; children: ReactNode }) => (
+  <span className={`flume-badge${tone === 'ok' ? ' flume-badge--ok' : tone === 'warn' ? ' flume-badge--warn' : tone === 'bad' ? ' flume-badge--danger' : tone === 'cyan' ? ' flume-badge--cyan' : ''}`}>
+    {children}
+  </span>
+);
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="empty-state">
+      <b>{title}</b>
+      {children && <span>{children}</span>}
+    </div>
+  );
+}

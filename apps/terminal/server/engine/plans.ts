@@ -1,0 +1,603 @@
+// Plans (Blueprint §11.5–11.6): TWAP, delta-neutral pairs and agents. Each plan is a row in `plans` whose
+// state is rewritten on every change, so a restart resumes it from the last saved state.
+import { all, event, get, run } from '../db.ts';
+import { midOf } from './markets.ts';
+import { RiskError } from './risk.ts';
+import { NAMES, VENUES, type Session } from './session.ts';
+import { atr, chart, govern, MAX_BARS, MIN_TARGET_FEES, marketRead, scalpExits, scalpSignal, trendOf, withMarket, DIP_ATR, type Bias, type Frame, type Insight, type Review, type Trend } from './agent.ts';
+import { INTERVALS } from '../venues/feed.ts';
+import type { Side, Venue } from './router.ts';
+import type { MarketFeed } from '../venues/feed.ts';
+
+export type TwapInput = { sym: string; side: Side; notionalUsd: number; slices: number; durationMin: number; venue: Venue | 'auto'; slippageBps?: number; leverage?: number };
+export type TwapState = { slicesDone: number; sentUsd: number; filled: number; cost: number; errors: string[]; everyMs: number; nextAt: number; failures: number };
+export type PairInput = { sym: string; longVenue: Venue; shortVenue: Venue; notionalUsd: number; slices: number; intervalSec: number; stopLossUsd: number; takeProfitUsd: number; leverage?: number };
+type Leg = { venue: Venue; side: Side; sent: number; filled: number; closed: number; cost: number; fees: number; failures: number };
+export type PairState = {
+  phase: 'opening' | 'open' | 'closing';
+  slicesDone: number;
+  targetSize: number;
+  refPrice: number;
+  legs: { long: Leg; short: Leg };
+  pnlUsd: number;
+  fundingHourlyUsd: number;
+  errors: string[];
+  nextAt: number;
+  sentAt: number | null;
+  closeReason: string | null;
+  closeSentAt: number | null;
+  closeTries: number;
+};
+// Agent (Agentic Trade, after Monday's): a scalping session on the user's long or short bias. Code reads the trend and
+// picks every entry and exit; the model sums up the charts before it starts and governs the size as it runs.
+export type AgentInput = { sym: string; bias: Bias; frame: Frame; sizeUsd: number; lossLimitUsd: number; profitTargetUsd: number; hours: number; venue: Venue | 'auto'; leverage?: number };
+type Scalp = { side: Side; entry: number; tp: number; sl: number; why: string; sentAt: number; filledAt: number | null; entryPnl: number; exitBy: string | null };
+export type AgentState = {
+  phase: 'waiting' | 'holding' | 'closing';
+  d1: Trend;
+  h4: Trend;
+  readAt: number;
+  lastBarT: number;
+  lastAtr: number | null;
+  scalp: Scalp | null;
+  scalps: number;
+  wins: number;
+  losses: number;
+  pnlUsd: number;
+  sizeMult: number;
+  governedAt: number;
+  governor: Review | null;
+  note: string;
+  log: { at: number; text: string }[];
+  nextAt: number;
+  cooldownUntil: number;
+  ending: 'stop_loss' | 'take_profit' | 'expired' | 'stopped' | null;
+  closeSentAt: number | null;
+  closeTries: number;
+};
+
+type PlanRow = { id: number; user_id: number; kind: 'twap' | 'pair' | 'agent'; sym: string; input: string; state: string; status: string; outcome: string | null; created_at: number; ended_at: number | null };
+
+export type PlanView = ReturnType<typeof view>;
+const view = (r: PlanRow) => ({
+  id: r.id,
+  kind: r.kind,
+  sym: r.sym,
+  status: r.status,
+  outcome: r.outcome,
+  createdAt: r.created_at,
+  endedAt: r.ended_at,
+  input: JSON.parse(r.input),
+  state: JSON.parse(r.state),
+});
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const usd = (n: number) => `${n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(2)}`;
+const fmtPx = (p: number) => p.toLocaleString('en-US', { maximumFractionDigits: p >= 10_000 ? 1 : p >= 10 ? 2 : 4 });
+const push = <T,>(list: T[], x: T) => [...list, x].slice(-10);
+
+/** Plans for one session: start, cancel, run every second, follow the session's fills. */
+export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
+  const uid = s.user.id;
+  const busy = new Set<number>();
+  const load = (id: number) => get<PlanRow>('select * from plans where id = ? and user_id = ?', id, uid);
+  const save = (id: number, state: object, status?: string, outcome?: string | null) => {
+    if (status === 'done') run('update plans set state = ?, status = ?, outcome = ?, ended_at = ? where id = ?', JSON.stringify(state), status, outcome ?? null, Date.now(), id);
+    else if (status) run('update plans set state = ?, status = ? where id = ?', JSON.stringify(state), status, id);
+    else run('update plans set state = ? where id = ?', JSON.stringify(state), id);
+    const r = load(id)!;
+    s.push('plan', view(r));
+    if (status === 'done') event(uid, 'plan_ended', { id, outcome });
+  };
+  const running = () => all<PlanRow>("select * from plans where user_id = ? and status != 'done'", uid);
+
+  // A plan's fills are read back from the journal (orders.plan_id), so nothing is lost when a fill
+  // lands while its order is still being placed, and a restart counts them again.
+  const sums = (planId: number, venue?: Venue) =>
+    all<{ side: Side; size: number; cost: number; fee: number }>(
+      `select f.side, sum(f.size) size, sum(f.size * f.price) cost, sum(f.fee) fee from fills f join orders o on o.id = f.order_id
+       where o.user_id = ? and o.plan_id = ? ${venue ? 'and f.venue = ?' : ''} group by f.side`,
+      ...(venue ? [uid, planId, venue] : [uid, planId]),
+    );
+  function recountPair(id: number, st: PairState) {
+    for (const leg of [st.legs.long, st.legs.short]) {
+      const rows = sums(id, leg.venue);
+      const open = rows.find((x) => x.side === leg.side);
+      const shut = rows.find((x) => x.side !== leg.side);
+      leg.filled = open?.size ?? 0;
+      leg.cost = open?.cost ?? 0;
+      leg.closed = shut?.size ?? 0;
+      leg.fees = rows.reduce((n, x) => n + x.fee, 0);
+    }
+  }
+  function recountTwap(id: number, st: TwapState) {
+    const rows = sums(id);
+    st.filled = rows.reduce((n, x) => n + x.size, 0);
+    st.cost = rows.reduce((n, x) => n + x.cost, 0);
+  }
+
+  // ── TWAP ───────────────────────────────────────────────────────────────────
+  async function stepTwap(r: PlanRow) {
+    const input: TwapInput = JSON.parse(r.input);
+    const st: TwapState = JSON.parse(r.state);
+    if (Date.now() < st.nextAt) return;
+    const sliceUsd = input.notionalUsd / input.slices;
+    try {
+      const o = await s.order({ sym: input.sym, side: input.side, notionalUsd: sliceUsd, venue: input.venue, slippageBps: input.slippageBps, leverage: input.leverage }, 'twap', r.id);
+      if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
+      st.sentUsd += sliceUsd;
+    } catch (e) {
+      st.failures++;
+      st.errors = push(st.errors, `Slice ${st.slicesDone + 1}: ${errText(e)}`);
+    }
+    st.slicesDone++;
+    st.nextAt = Date.now() + st.everyMs;
+    recountTwap(r.id, st);
+    if (st.failures >= 3 && st.sentUsd === 0) return save(r.id, st, 'done', 'failed');
+    if (st.slicesDone >= input.slices) return save(r.id, st, 'done', st.sentUsd > 0 ? 'completed' : 'failed');
+    save(r.id, st);
+  }
+
+  // ── Pair ───────────────────────────────────────────────────────────────────
+  const mid = (v: Venue, sym: string) => midOf(feed(v), sym);
+  function pnl(input: PairInput, st: PairState) {
+    const { long, short } = st.legs;
+    const ml = mid(long.venue, input.sym);
+    const ms = mid(short.venue, input.sym);
+    const openL = long.filled - long.closed;
+    const openS = short.filled - short.closed;
+    const avgL = long.filled ? long.cost / long.filled : 0;
+    const avgS = short.filled ? short.cost / short.filled : 0;
+    const p = (ml !== null ? (ml - avgL) * openL : 0) + (ms !== null ? (avgS - ms) * openS : 0) - long.fees - short.fees;
+    const rate = (v: Venue) => feed(v).ticker(input.sym)?.fundingHourly ?? 0;
+    const matched = Math.min(openL, openS) * ((ml ?? 0) + (ms ?? 0)) / 2;
+    return { pnl: p, funding: matched * (rate(short.venue) - rate(long.venue)) };
+  }
+
+  async function sendLeg(r: PlanRow, st: PairState, key: 'long' | 'short', size: number, reduceOnly: boolean, slippageBps?: number) {
+    const input: PairInput = JSON.parse(r.input);
+    const leg = st.legs[key];
+    const side: Side = reduceOnly ? (leg.side === 'buy' ? 'sell' : 'buy') : leg.side;
+    try {
+      const o = await s.order({ sym: input.sym, side, size, venue: leg.venue, reduceOnly, slippageBps, leverage: input.leverage }, 'pair', r.id);
+      if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
+      if (!reduceOnly) leg.sent += size;
+    } catch (e) {
+      if (!reduceOnly) leg.failures++;
+      st.errors = push(st.errors, `${NAMES[leg.venue]}: ${errText(e)}`);
+    }
+  }
+
+  function startClose(st: PairState, reason: string) {
+    st.phase = 'closing';
+    st.closeReason = reason;
+    st.closeSentAt = null;
+    st.closeTries = 0;
+  }
+
+  async function stepPair(r: PlanRow) {
+    const input: PairInput = JSON.parse(r.input);
+    const st: PairState = JSON.parse(r.state);
+    const now = Date.now();
+    if (now < st.nextAt) return;
+    recountPair(r.id, st);
+    const { long, short } = st.legs;
+
+    if (st.phase === 'opening') {
+      if (st.slicesDone < input.slices) {
+        const slice = st.targetSize / input.slices;
+        const boundary = Math.min(st.targetSize, slice * (st.slicesDone + 1));
+        const want = (a: Leg, b: Leg) => Math.min(boundary, b.sent + slice) - a.sent;
+        const sizes = { long: want(long, short), short: want(short, long) };
+        await Promise.all(
+          (['long', 'short'] as const).filter((k) => sizes[k] * st.refPrice >= 1).map((k) => sendLeg(r, st, k, sizes[k], false)),
+        );
+        recountPair(r.id, st);
+        if (long.failures >= 3 || short.failures >= 3) startClose(st, 'leg_failed');
+        else if (long.sent >= boundary * (1 - 1e-9) && short.sent >= boundary * (1 - 1e-9)) st.slicesDone++;
+        if (st.slicesDone >= input.slices && (st.phase as PairState['phase']) === 'opening') st.sentAt = now;
+        st.nextAt = now + Math.max(2, input.intervalSec) * 1000;
+        if ((st.phase as PairState['phase']) === 'opening' && st.slicesDone >= input.slices) st.nextAt = now + 1000;
+        return save(r.id, st, (st.phase as PairState['phase']) === 'closing' ? 'closing' : undefined);
+      }
+      // All slices sent: wait for fills (95% of what was sent, or 30 s).
+      const enough = long.filled >= 0.95 * long.sent && short.filled >= 0.95 * short.sent;
+      if (enough || now - (st.sentAt ?? now) >= 30_000) {
+        st.phase = 'open';
+        event(uid, 'pair_opened', { ...input, id: r.id });
+        st.nextAt = now;
+        return save(r.id, st, 'open');
+      }
+      st.nextAt = now + 1000;
+      return save(r.id, st);
+    }
+
+    if (st.phase === 'open') {
+      const { pnl: p, funding } = pnl(input, st);
+      st.pnlUsd = p;
+      st.fundingHourlyUsd = funding;
+      if (p <= -input.stopLossUsd) startClose(st, 'stop_loss');
+      else if (input.takeProfitUsd > 0 && p >= input.takeProfitUsd) startClose(st, 'take_profit');
+      st.nextAt = now + 5_000;
+      return save(r.id, st, (st.phase as PairState['phase']) === 'closing' ? 'closing' : undefined);
+    }
+
+    // Closing: reduce-only market orders for what each leg holds, resent every 10 s, at most 4 rounds.
+    const openUsd = (l: Leg) => Math.abs(l.filled - l.closed) * (mid(l.venue, input.sym) ?? st.refPrice);
+    const { pnl: p } = pnl(input, st);
+    st.pnlUsd = p;
+    if (openUsd(long) < 0.5 && openUsd(short) < 0.5) return save(r.id, st, 'done', st.closeReason ?? 'closed');
+    if (st.closeSentAt === null || now - st.closeSentAt >= 10_000) {
+      if (st.closeTries >= 4) return save(r.id, st, 'done', 'close_incomplete');
+      st.closeTries++;
+      st.closeSentAt = now;
+      await Promise.all(
+        (['long', 'short'] as const).filter((k) => openUsd(st.legs[k]) >= 0.5).map((k) => sendLeg(r, st, k, st.legs[k].filled - st.legs[k].closed, true, 150)),
+      );
+    }
+    st.nextAt = now + 1000;
+    return save(r.id, st);
+  }
+
+  // ── Agent ──────────────────────────────────────────────────────────────────
+  // The plan's own book from the journal: net size per venue, and PnL (cash flow, fees, open size at mid).
+  function agentBook(id: number, sym: string) {
+    const net: Record<Venue, number> = { pacifica: 0, phoenix: 0 };
+    let pnl = 0;
+    const rows = all<{ venue: Venue; side: Side; size: number; cost: number; fee: number }>(
+      `select f.venue, f.side, sum(f.size) size, sum(f.size * f.price) cost, sum(f.fee) fee from fills f join orders o on o.id = f.order_id
+       where o.user_id = ? and o.plan_id = ? group by f.venue, f.side`,
+      uid, id,
+    );
+    for (const x of rows) {
+      const sign = x.side === 'buy' ? 1 : -1;
+      net[x.venue] += sign * x.size;
+      pnl -= sign * x.cost + x.fee;
+    }
+    for (const v of VENUES) pnl += net[v] * (mid(v, sym) ?? refMid(sym) ?? 0);
+    return { net, pnl };
+  }
+
+  const reviews = new Map<number, Review | 'pending'>();
+  const feeds = VENUES.map(feed);
+
+  async function stepAgent(r: PlanRow) {
+    const input: AgentInput = JSON.parse(r.input);
+    const st: AgentState = JSON.parse(r.state);
+    const now = Date.now();
+    if (now < st.nextAt) return;
+    st.nextAt = now + 1_000;
+    const status = () => (st.phase === 'holding' ? 'open' : st.phase === 'closing' ? 'closing' : 'running');
+    const m = refMid(input.sym);
+    if (!m) {
+      st.note = "Waiting for the venues' market data…";
+      return save(r.id, st);
+    }
+    const { net, pnl } = agentBook(r.id, input.sym);
+    const flat = VENUES.every((v) => Math.abs(net[v]) * m < 0.5);
+    st.pnlUsd = pnl;
+    const say = (text: string) => (st.log = [...st.log, { at: now, text }].slice(-40));
+    const frameMs = INTERVALS[input.frame] * 1000;
+    const dir = (side: Side) => (side === 'buy' ? 'long' : 'short');
+
+    // The governor's answer, once it is in: it sets the size of the next scalps, never an order.
+    const rv = reviews.get(r.id);
+    if (rv && rv !== 'pending') {
+      reviews.delete(r.id);
+      if (!st.governor || rv.sizeMult !== st.sizeMult || rv.source !== st.governor.source) say(`${rv.source === 'model' ? `Governor (${rv.model})` : 'Rules'}: size ${rv.sizeMult.toFixed(2)}×. ${rv.reason}`);
+      st.sizeMult = rv.sizeMult;
+      st.governor = rv;
+    }
+
+    // The session's own limits.
+    if (!st.ending) {
+      st.ending =
+        pnl <= -input.lossLimitUsd ? 'stop_loss'
+        : input.profitTargetUsd > 0 && pnl >= input.profitTargetUsd ? 'take_profit'
+        : now >= r.created_at + input.hours * 3_600_000 ? 'expired'
+        : null;
+      if (st.ending) say(st.ending === 'stop_loss' ? `Session loss limit reached (${usd(pnl)}).` : st.ending === 'take_profit' ? `Session target reached (${usd(pnl)}).` : 'Session time is up.');
+    }
+
+    if (!flat) {
+      // A position with no scalp on record (a late fill, a restart): adopt it with the last range seen.
+      if (!st.scalp) {
+        const side: Side = VENUES.reduce((n, v) => n + net[v], 0) > 0 ? 'buy' : 'sell';
+        const ex = scalpExits(side === 'buy' ? 'long' : 'short', m, st.lastAtr ?? m * 0.002);
+        st.scalp = { side, entry: m, ...ex, why: 'Position found', sentAt: now, filledAt: null, entryPnl: pnl, exitBy: null };
+      }
+      const sc = st.scalp;
+      sc.filledAt ??= now;
+      if (st.phase !== 'closing') {
+        const long = sc.side === 'buy';
+        const exit: [string, string] | null =
+          st.ending ? ['session', 'Session over: closing the open scalp.']
+          : (long ? m <= sc.sl : m >= sc.sl) ? ['stop', `Stop hit at ${fmtPx(m)}: closing.`]
+          : (long ? m >= sc.tp : m <= sc.tp) ? ['target', `Target hit at ${fmtPx(m)}: closing.`]
+          : now - sc.filledAt > MAX_BARS * frameMs ? ['time', `Time stop: no target after ${MAX_BARS} ${input.frame} bars. Closing.`]
+          : null;
+        st.phase = 'holding';
+        st.note = `Holding a ${dir(sc.side)} from ${fmtPx(sc.entry)}: target ${fmtPx(sc.tp)}, stop ${fmtPx(sc.sl)}. ${usd(pnl - sc.entryPnl)} on this scalp.`;
+        if (!exit) return save(r.id, st, status());
+        say(exit[1]);
+        Object.assign(st, { phase: 'closing', closeSentAt: null, closeTries: 0 });
+        sc.exitBy = exit[0];
+      }
+      if (st.closeSentAt === null || now - st.closeSentAt >= 10_000) {
+        if (st.closeTries >= 4) return save(r.id, st, 'done', 'close_incomplete');
+        st.closeTries++;
+        st.closeSentAt = now;
+        await Promise.all(
+          VENUES.filter((v) => Math.abs(net[v]) * m >= 0.5).map(async (v) => {
+            try {
+              const o = await s.order({ sym: input.sym, side: net[v] > 0 ? 'sell' : 'buy', size: Math.abs(net[v]), venue: v, reduceOnly: true, slippageBps: 150 }, 'agent', r.id);
+              if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
+            } catch (e) {
+              say(`Close on ${NAMES[v]} failed: ${errText(e)}`);
+            }
+          }),
+        );
+      }
+      return save(r.id, st, status());
+    }
+
+    // Flat. A scalp that was open: book its result.
+    if (st.scalp?.filledAt) {
+      const result = pnl - st.scalp.entryPnl;
+      st.scalps++;
+      if (result > 0) st.wins++;
+      else st.losses++;
+      const by = { target: ' at its target', stop: ' at its stop', time: ' on its time stop' }[st.scalp.exitBy ?? ''] ?? '';
+      say(`Scalp ${st.scalps} ${result >= 0 ? 'made' : 'lost'} ${usd(Math.abs(result)).slice(1)}${by}. Session ${usd(pnl)}.`);
+      st.scalp = null;
+      st.cooldownUntil = now + frameMs;
+    } else if (st.scalp) {
+      if (now - st.scalp.sentAt < 15_000) {
+        st.note = 'Waiting for the entry to fill…';
+        return save(r.id, st, status());
+      }
+      say('The entry did not fill; back to watching.');
+      st.scalp = null;
+    }
+    st.phase = 'waiting';
+    if (st.ending) return save(r.id, st, 'done', st.ending);
+    st.nextAt = now + 5_000;
+
+    // The higher timeframes, read again every 15 minutes.
+    if (now - st.readAt >= 15 * 60_000) {
+      try {
+        const [d1, h4] = await Promise.all([chart(feeds, input.sym, '1d', 15 * 60_000), chart(feeds, input.sym, '4h', 15 * 60_000)]);
+        Object.assign(st, { d1: trendOf(d1!), h4: trendOf(h4!), readAt: now });
+      } catch (e) {
+        st.note = `Could not read the charts (${errText(e)}). Trying again.`;
+        return save(r.id, st, status());
+      }
+    }
+    // The governor, every 15 minutes: asked in the background, so the session never waits on the model.
+    if (!reviews.has(r.id) && now - st.governedAt >= 15 * 60_000) {
+      st.governedAt = now;
+      reviews.set(r.id, 'pending');
+      void governorSnapshot(input, st, m, pnl, r.created_at)
+        .then((snap) => govern(snap, st.sizeMult))
+        .then((d) => reviews.set(r.id, d), () => reviews.delete(r.id));
+    }
+
+    const want = input.bias === 'long' ? 'up' : 'down';
+    if (!withMarket(input.bias, marketRead(st.d1, st.h4))) {
+      st.note = `D1 is ${st.d1}, H4 ${st.h4}: waiting until both point ${want}, your side.`;
+      return save(r.id, st, status());
+    }
+    if (st.sizeMult <= 0) {
+      st.note = `Paused by the governor until its next review. ${st.governor?.reason ?? ''}`;
+      return save(r.id, st, status());
+    }
+    if (now < st.cooldownUntil) {
+      st.note = 'Pausing one bar after the last scalp.';
+      return save(r.id, st, status());
+    }
+    const bars = await chart(feeds, input.sym, input.frame, 5_000).catch(() => []);
+    const last = bars.at(-1);
+    if (!last || last.time * 1000 <= st.lastBarT) return save(r.id, st, status());
+    st.lastBarT = last.time * 1000;
+    st.note = `Watching the ${input.frame} chart for ${input.bias === 'long' ? `a dip (a close ${DIP_ATR} bar ranges under the 20-bar average) to buy` : `a bounce (a close ${DIP_ATR} bar ranges over the 20-bar average) to sell`}.`;
+    const sig = scalpSignal(bars, input.bias);
+    if (!sig) return save(r.id, st, status());
+
+    const ex = scalpExits(input.bias, m, sig.atr);
+    const feeBps = Math.max(...VENUES.map((v) => feed(v).fees(input.sym)?.takerBps ?? 0));
+    const fees = (m * 2 * feeBps) / 10_000; // per unit, taker in and out
+    if (Math.abs(ex.tp - m) < MIN_TARGET_FEES * fees) {
+      say(`${sig.why}, but skipped: the target is too close to clear the fees ${MIN_TARGET_FEES} times. A longer chart gives it room.`);
+      return save(r.id, st, status());
+    }
+    // One scalp may lose at most what is left of the session's loss limit.
+    const left = input.lossLimitUsd + Math.min(0, pnl);
+    const notional = Math.min(input.sizeUsd * st.sizeMult, (left / (Math.abs(m - ex.sl) + fees)) * m);
+    if (notional < 10) {
+      say('The loss limit left is too small for another scalp.');
+      return save(r.id, st, 'done', 'stop_loss');
+    }
+    const side: Side = input.bias === 'long' ? 'buy' : 'sell';
+    try {
+      const o = await s.order({ sym: input.sym, side, notionalUsd: notional, venue: input.venue, leverage: input.leverage }, 'agent', r.id);
+      if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
+      st.lastAtr = sig.atr;
+      st.scalp = { side, entry: m, tp: ex.tp, sl: ex.sl, why: sig.why, sentAt: now, filledAt: null, entryPnl: pnl, exitBy: null };
+      st.phase = 'holding';
+      st.nextAt = now + 1_000;
+      say(`${sig.why}: ${dir(side)} $${notional.toFixed(2)} on ${o.venue ? NAMES[o.venue] : 'the best venue'}${input.venue === 'auto' ? ' (best price)' : ''}. Target ${fmtPx(ex.tp)}, stop ${fmtPx(ex.sl)}.`);
+    } catch (e) {
+      st.cooldownUntil = now + frameMs;
+      say(`${sig.why}, but the entry was refused: ${errText(e)}`);
+    }
+    return save(r.id, st, status());
+  }
+
+  /** What the governor reads: the trend, the bar range against its usual, funding on both venues and the session so far. */
+  async function governorSnapshot(input: AgentInput, st: AgentState, price: number, pnl: number, createdAt: number) {
+    const [bars, h1] = await Promise.all([chart(feeds, input.sym, input.frame, 5_000), chart(feeds, input.sym, '1h', 15 * 60_000)]);
+    const bps = (x: number | null) => (x === null ? null : +((x / price) * 10_000).toFixed(1));
+    const ranges = bars.slice(-100).map((b) => b.high - b.low).sort((a, b) => a - b);
+    return {
+      market: input.sym,
+      bias: input.bias,
+      frame: input.frame,
+      price,
+      trend: { d1: st.d1, h4: st.h4, h1: trendOf(h1) },
+      bar_range_bps: bps(atr(bars)),
+      typical_bar_range_bps: bps(ranges.length ? ranges[Math.floor(ranges.length / 2)]! : null),
+      // Funding is quoted as longs pay when positive; flipped for a short so the model reads what this session pays.
+      funding_your_side_pays_hourly_pct: Object.fromEntries(
+        VENUES.map((v) => {
+          const f = feed(v).ticker(input.sym)?.fundingHourly;
+          return [v, f == null ? null : +(f * 100 * (input.bias === 'long' ? 1 : -1)).toFixed(5)];
+        }),
+      ),
+      session: {
+        pnl_usd: +pnl.toFixed(2),
+        loss_limit_usd: input.lossLimitUsd,
+        loss_limit_used_pct: Math.round((Math.max(0, -pnl) / input.lossLimitUsd) * 100),
+        profit_target_usd: input.profitTargetUsd,
+        scalps: st.scalps,
+        wins: st.wins,
+        losses: st.losses,
+        hours_left: +Math.max(0, (createdAt + input.hours * 3_600_000 - Date.now()) / 3_600_000).toFixed(1),
+      },
+      size_per_scalp_usd: input.sizeUsd,
+    };
+  }
+
+  // One ticker drives every running plan of this session.
+  const timer = setInterval(() => {
+    for (const r of running()) {
+      if (busy.has(r.id)) continue;
+      busy.add(r.id);
+      (r.kind === 'twap' ? stepTwap(r) : r.kind === 'agent' ? stepAgent(r) : stepPair(r))
+        .catch((e) => console.error(`plan ${r.id}:`, errText(e)))
+        .finally(() => busy.delete(r.id));
+    }
+  }, 1_000);
+  timer.unref();
+
+  // The Kill stops every plan at once; its own flatten closes the positions.
+  s.stopPlans = (outcome) => {
+    for (const r of running()) save(r.id, JSON.parse(r.state), 'done', outcome);
+  };
+
+  const refMid = (sym: string) => {
+    for (const v of ['pacifica', 'phoenix'] as Venue[]) {
+      const m = mid(v, sym);
+      if (m) return m;
+    }
+    return null;
+  };
+
+  const insert = (kind: PlanRow['kind'], sym: string, input: object, state: object) => {
+    const id = Number(
+      run("insert into plans (user_id, kind, sym, input, state, status, created_at) values (?, ?, ?, ?, ?, 'running', ?)", uid, kind, sym, JSON.stringify(input), JSON.stringify(state), Date.now())
+        .lastInsertRowid,
+    );
+    const r = load(id)!;
+    s.push('plan', view(r));
+    return view(r);
+  };
+
+  return {
+    list: () => all<PlanRow>('select * from plans where user_id = ? order by id desc limit 50', uid).map(view),
+
+    startTwap(input: TwapInput) {
+      if (s.settings().killed) throw new RiskError('Trading is stopped (Kill). Resume it on the Risk page first.');
+      const everyMs = input.slices > 1 ? (input.durationMin * 60_000) / (input.slices - 1) : 0;
+      const state: TwapState = { slicesDone: 0, sentUsd: 0, filled: 0, cost: 0, errors: [], everyMs, nextAt: Date.now(), failures: 0 };
+      return insert('twap', input.sym, input, state);
+    },
+
+    startPair(input: PairInput) {
+      if (s.settings().killed) throw new RiskError('Trading is stopped (Kill). Resume it on the Risk page first.');
+      for (const v of [input.longVenue, input.shortVenue]) {
+        if (!s.clients.has(v)) throw new RiskError(`${NAMES[v]} is not connected. A pair needs both venues.`, 'venue');
+      }
+      const ref = refMid(input.sym);
+      if (!ref) throw new RiskError("Waiting for the venues' market data…");
+      const leg = (venue: Venue, side: Side): Leg => ({ venue, side, sent: 0, filled: 0, closed: 0, cost: 0, fees: 0, failures: 0 });
+      const state: PairState = {
+        phase: 'opening',
+        slicesDone: 0,
+        targetSize: input.notionalUsd / ref,
+        refPrice: ref,
+        legs: { long: leg(input.longVenue, 'buy'), short: leg(input.shortVenue, 'sell') },
+        pnlUsd: 0,
+        fundingHourlyUsd: 0,
+        errors: [],
+        nextAt: Date.now(),
+        sentAt: null,
+        closeReason: null,
+        closeSentAt: null,
+        closeTries: 0,
+      };
+      return insert('pair', input.sym, input, state);
+    },
+
+    startAgent(input: AgentInput, read: Insight | null) {
+      if (s.settings().killed) throw new RiskError('Trading is stopped (Kill). Resume it on the Risk page first.');
+      if (!refMid(input.sym)) throw new RiskError("Waiting for the venues' market data…");
+      const now = Date.now();
+      const log = [
+        {
+          at: now,
+          text: `Started: ${input.bias} bias on ${input.sym}, ${input.frame} chart, $${input.sizeUsd.toFixed(2)} a scalp, for ${input.hours} h or until ${usd(-input.lossLimitUsd)}${input.profitTargetUsd > 0 ? ` or ${usd(input.profitTargetUsd)}` : ''}.`,
+        },
+      ];
+      if (read) log.push({ at: now, text: `Market read (${read.source === 'model' ? read.model : 'rules'}): ${read.summary}` });
+      const state: AgentState = {
+        phase: 'waiting',
+        d1: read?.d1 ?? 'neutral',
+        h4: read?.h4 ?? 'neutral',
+        readAt: read ? now : 0,
+        lastBarT: 0,
+        lastAtr: null,
+        scalp: null,
+        scalps: 0,
+        wins: 0,
+        losses: 0,
+        pnlUsd: 0,
+        sizeMult: 1,
+        governedAt: 0,
+        governor: null,
+        note: 'Starting…',
+        log,
+        nextAt: now,
+        cooldownUntil: 0,
+        ending: null,
+        closeSentAt: null,
+        closeTries: 0,
+      };
+      return insert('agent', input.sym, input, state);
+    },
+
+    /** TWAP: no more slices (cancelled). Pair: close both legs (closed). Agent: close its position, then stop. */
+    cancel(id: number) {
+      const r = load(id);
+      if (!r) return null;
+      if (r.status === 'done') return view(r);
+      const st = JSON.parse(r.state);
+      if (r.kind === 'twap') save(id, st, 'done', 'cancelled');
+      else if (r.kind === 'agent') {
+        // Stop: no new scalp, and the open one is closed now.
+        if (st.ending !== 'stopped') st.log = [...st.log, { at: Date.now(), text: 'Stopped by you.' }].slice(-40);
+        Object.assign(st, { ending: 'stopped', nextAt: Date.now() });
+        save(id, st, st.phase === 'waiting' ? 'running' : st.phase === 'holding' ? 'open' : 'closing');
+      } else if (st.phase !== 'closing') {
+        startClose(st, 'closed');
+        st.nextAt = Date.now();
+        save(id, st, 'closing');
+      }
+      return view(load(id)!);
+    },
+
+    hasRunning: () => running().length > 0,
+    stop: () => clearInterval(timer),
+  };
+}
+
+export type Plans = ReturnType<typeof plansFor>;

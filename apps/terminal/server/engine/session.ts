@@ -1,0 +1,503 @@
+// One trading session per signed-in user: venue clients (paper or live), routed and named orders
+// through the risk gate, the order/fill/route journal, closes, Kill/Resume, the daily loss limit,
+// stale-data protection, and pushes to the user's open streams.
+import { randomUUID } from 'node:crypto';
+import { config } from '../config.ts';
+import { all, atomically, event, get, run } from '../db.ts';
+import { route, type Route, type Side, type Venue } from './router.ts';
+import { midOf, routableBooks, sizeForUsd, STALE_MS } from './markets.ts';
+import { clampSettings, gate, RiskError, type Killed, type Settings } from './risk.ts';
+import { newPaperVenue, paperClient, type PaperVenue } from '../venues/paper.ts';
+import type { MarketFeed } from '../venues/feed.ts';
+import { VenueError, type VenueClient, type VenueFill } from '../venues/types.ts';
+
+export const VENUES: Venue[] = ['pacifica', 'phoenix'];
+export const NAMES: Record<Venue, string> = { pacifica: 'Pacifica', phoenix: 'Phoenix' };
+export type Source = 'manual' | 'twap' | 'pair' | 'agent' | 'kill';
+export type VenueState = { state: 'connected' | 'not_connected' | 'error' | 'revoked'; message: string | null };
+
+export type OrderInput = {
+  sym: string;
+  side: Side;
+  size?: number;
+  notionalUsd?: number;
+  type?: 'market' | 'limit';
+  price?: number;
+  postOnly?: boolean;
+  reduceOnly?: boolean;
+  venue: Venue | 'auto';
+  slippageBps?: number;
+  leverage?: number; // a plan's own; else the account's
+};
+export type OrderRecord = {
+  id: string;
+  venue: Venue | null;
+  sym: string;
+  side: Side;
+  size: number;
+  type: 'market' | 'limit';
+  price: number | null;
+  status: 'sent' | 'resting' | 'rejected' | 'filled';
+  ref: string | null;
+  error?: string;
+  route?: Route | null;
+};
+
+export class RateLimited extends Error {}
+
+/** Live venue clients come from the live modules; paper mode never calls this. */
+export type LiveFactory = (venue: Venue, user: { id: number; wallet: string }) => Promise<VenueClient | null>;
+let liveFactory: LiveFactory = async () => null;
+export const setLiveFactory = (f: LiveFactory) => (liveFactory = f);
+
+type Push = (event: string, data: unknown) => void;
+const today = () => new Date().toISOString().slice(0, 10);
+const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+export function createSessions(feeds: MarketFeed[]) {
+  const sessions = new Map<number, Session>();
+  const feed = (v: Venue) => feeds.find((f) => f.venue === v)!;
+
+  async function open(user: { id: number; wallet: string }) {
+    let s = sessions.get(user.id);
+    if (!s) {
+      s = new Session(user, feed);
+      sessions.set(user.id, s);
+      await s.start();
+    }
+    return s;
+  }
+  return { open, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()], drop: (uid: number) => sessions.get(uid)?.stop() };
+}
+
+export class Session {
+  readonly user: { id: number; wallet: string };
+  readonly clients = new Map<Venue, VenueClient>();
+  readonly venueState = new Map<Venue, VenueState>(VENUES.map((v) => [v, { state: 'not_connected', message: null }]));
+  private feed: (v: Venue) => MarketFeed;
+  private pushers = new Set<Push>();
+  private orderTimes: number[] = [];
+  private timer?: NodeJS.Timeout;
+  private warnedDay = '';
+  private silentSince = new Map<Venue, number>();
+  private fillListeners = new Set<(orderId: string | null, f: VenueFill) => void>();
+  /** Plans hook: stop every running plan (the Kill calls it first). */
+  stopPlans: (outcome: 'killed') => void = () => {};
+
+  constructor(user: { id: number; wallet: string }, feed: (v: Venue) => MarketFeed) {
+    this.user = user;
+    this.feed = feed;
+  }
+
+  // ── lifecycle ──────────────────────────────────────────────────────────────
+  async start() {
+    for (const v of VENUES) await this.connectVenue(v);
+    this.timer = setInterval(() => void this.tick(), 3_000);
+    this.timer.unref();
+    void this.tick();
+  }
+  stop() {
+    clearInterval(this.timer);
+    for (const c of this.clients.values()) c.close();
+  }
+
+  /** (Re)build one venue's client: paper always connects; live needs an active stored key. */
+  async connectVenue(v: Venue) {
+    this.clients.get(v)?.close();
+    this.clients.delete(v);
+    let client: VenueClient | null;
+    try {
+      if (config.mode === 'paper') {
+        const row = get<{ json: string }>('select json from paper_accounts where user_id = ? and venue = ?', this.user.id, v);
+        const acct: PaperVenue = row ? JSON.parse(row.json) : newPaperVenue(config.paperBalanceUsd);
+        client = paperClient(
+          v,
+          this.feed(v),
+          acct,
+          (a) =>
+            run(
+              'insert into paper_accounts (user_id, venue, json, updated_at) values (?, ?, ?, ?) on conflict(user_id, venue) do update set json = excluded.json, updated_at = excluded.updated_at',
+              this.user.id, v, JSON.stringify(a), Date.now(),
+            ),
+          () => this.settings().leverage, // free margin at the leverage the user trades at
+        );
+      } else {
+        client = await liveFactory(v, this.user);
+      }
+      if (!client) {
+        this.venueState.set(v, { state: 'not_connected', message: null });
+        return;
+      }
+      // Fills already on the account when the session starts are history, not news (the live client skips them).
+      client.onFill((f) => this.onFill(f));
+      await client.connect();
+      this.clients.set(v, client);
+      this.venueState.set(v, { state: 'connected', message: null });
+    } catch (e) {
+      const revoked = e instanceof VenueError && (e.code === 'revoked' || e.code === 'bad_key');
+      if (revoked) run("update venue_keys set status = 'revoked' where user_id = ? and venue = ?", this.user.id, v);
+      this.venueState.set(v, { state: revoked ? 'revoked' : 'error', message: (e as Error).message });
+    }
+    this.push('venues', this.venuesView());
+  }
+
+  // ── streams ────────────────────────────────────────────────────────────────
+  subscribe(p: Push) {
+    this.pushers.add(p);
+    return () => this.pushers.delete(p);
+  }
+  push(eventName: string, data: unknown) {
+    for (const p of this.pushers) p(eventName, data);
+  }
+  onFills(cb: (orderId: string | null, f: VenueFill) => void) {
+    this.fillListeners.add(cb);
+    return () => this.fillListeners.delete(cb);
+  }
+
+  // ── settings ───────────────────────────────────────────────────────────────
+  settings(): Settings {
+    const row = get<{ json: string }>('select json from settings where user_id = ?', this.user.id);
+    return clampSettings(row ? JSON.parse(row.json) : {}, config.caps);
+  }
+  saveSettings(patch: Partial<Settings>) {
+    const next = clampSettings({ ...this.settings(), ...patch }, config.caps);
+    run(
+      'insert into settings (user_id, json, updated_at) values (?, ?, ?) on conflict(user_id) do update set json = excluded.json, updated_at = excluded.updated_at',
+      this.user.id, JSON.stringify(next), Date.now(),
+    );
+    if (this.clients.size) this.push('account', this.account()); // leverage moves free margin: every open view updates
+    return next;
+  }
+
+  // ── account view (05-API §A.7) ─────────────────────────────────────────────
+  venuesView() {
+    return VENUES.map((v) => {
+      const st = this.clients.get(v)?.state();
+      const vs = this.venueState.get(v)!;
+      return { venue: v, state: vs.state, message: vs.message, equityUsd: st?.equityUsd ?? null, availableUsd: st?.availableUsd ?? null, positions: st?.positions ?? [], orders: st?.orders ?? [] };
+    });
+  }
+  equity() {
+    let sum = 0;
+    for (const c of this.clients.values()) sum += c.state()?.equityUsd ?? 0;
+    return sum;
+  }
+  day() {
+    const d = today();
+    const mark = get<{ start_equity: number }>('select start_equity from day_marks where user_id = ? and day = ?', this.user.id, d);
+    const equity = this.equity();
+    const s = this.settings();
+    return { day: d, startEquity: mark?.start_equity ?? equity, equity, lossUsd: Math.max(0, (mark?.start_equity ?? equity) - equity), limitUsd: s.dailyLossUsd };
+  }
+  /** Net size each running plan holds per venue and market, from its own fills: who manages which part of a position. */
+  private planHoldings() {
+    return all<{ id: number; kind: 'agent' | 'pair' | 'twap'; venue: Venue; sym: string; size: number }>(
+      `select p.id, p.kind, f.venue, f.sym, sum(case when f.side = 'buy' then f.size else -f.size end) size
+       from fills f join orders o on o.id = f.order_id join plans p on p.id = o.plan_id
+       where o.user_id = ? and p.status != 'done' group by p.id, f.venue, f.sym`,
+      this.user.id,
+    ).filter((h) => Math.abs(h.size) > 1e-9);
+  }
+
+  account() {
+    const venues = this.venuesView();
+    const holdings = this.planHoldings();
+    const syms = [...new Set(venues.flatMap((v) => v.positions.map((p) => p.sym)))];
+    const positions = syms.map((sym) => {
+      const legs = venues.flatMap((v) =>
+        v.positions
+          .filter((p) => p.sym === sym)
+          .map((p) => {
+            const mark = midOf(this.feed(v.venue), sym);
+            const plans = holdings.filter((h) => h.venue === v.venue && h.sym === sym).map(({ id, kind, size }) => ({ id, kind, size }));
+            return { venue: v.venue, size: p.size, entryPrice: p.entryPrice, mark, pnlUsd: mark === null ? null : p.size * (mark - p.entryPrice), plans };
+          }),
+      );
+      return { sym, net: legs.reduce((n, l) => n + l.size, 0), gross: legs.reduce((n, l) => n + Math.abs(l.size), 0), mark: legs[0]?.mark ?? null, legs };
+    });
+    const s = this.settings();
+    return {
+      wallet: this.user.wallet.startsWith('guest:') ? null : this.user.wallet,
+      mode: config.mode,
+      venues,
+      positions,
+      equityUsd: this.equity(),
+      day: this.day(),
+      killed: s.killed,
+      settings: s,
+      paperBalanceUsd: config.mode === 'paper' ? config.paperBalanceUsd : null,
+    };
+  }
+
+  // ── orders ─────────────────────────────────────────────────────────────────
+  private rateLimit() {
+    const now = Date.now();
+    this.orderTimes = this.orderTimes.filter((t) => now - t < 60_000);
+    if (this.orderTimes.length >= 120) throw new RateLimited('Too many orders. Wait a minute.');
+    this.orderTimes.push(now);
+  }
+
+  private bookAge(v: Venue, sym: string) {
+    const f = this.feed(v);
+    const b = f.book(sym);
+    return b && f.live() ? Date.now() - b.at : null;
+  }
+
+  /** Place one order: route or pin, gate, journal, send. Risk refusals throw RiskError and leave no row. */
+  async order(o: OrderInput, source: Source = 'manual', planId: number | null = null): Promise<OrderRecord> {
+    if (source === 'manual') this.rateLimit();
+    const type = o.type ?? 'market';
+    const settings = this.settings();
+    const slippageBps = o.slippageBps ?? settings.slippageBps;
+    const leverage = o.leverage ?? settings.leverage;
+    if (slippageBps > 300) throw new RiskError('Slippage above 3% is refused.', 'slippageBps');
+    const size = o.size ?? (o.notionalUsd ? sizeForUsd(this.allFeeds(), o.sym, o.notionalUsd) : null);
+    if (size === null) throw new RiskError("Waiting for the venues' market data…");
+    if (!(size > 0)) throw new RiskError('Size must be above zero.', 'size');
+
+    // Limit orders rest on Pacifica (Phoenix documents no limit orders by the position authority).
+    let venue: Venue | 'auto' = type === 'limit' ? 'pacifica' : o.venue;
+    if (venue !== 'auto' && !this.clients.has(venue)) {
+      throw new RiskError(`${NAMES[venue]} is not connected. Connect it on the Venues page.`, 'venue');
+    }
+    if (this.clients.size === 0) throw new RiskError('Connect Pacifica and Phoenix on the Venues page first.', 'venue');
+
+    let r: Route | null = null;
+    let price: number;
+    if (type === 'market') {
+      const books = routableBooks(this.allFeeds(), o.sym, (v, live) => live && this.clients.has(v) && (venue === 'auto' || v === venue));
+      if (venue !== 'auto' && !books.find((b) => b.venue === venue)?.tradable) {
+        throw new RiskError(`${NAMES[venue]}'s prices are stale; Flume does not trade on old data.`, 'venue');
+      }
+      r = route(o.sym, o.side, size, books, slippageBps);
+      const q = r.quotes.find((x) => x.venue === r!.chosen);
+      if (!r.chosen || !q?.avgPrice) {
+        throw new RiskError(`No connected venue can fill ${fmt(size)} ${o.sym} within ${slippageBps} bps right now.`, 'size');
+      }
+      venue = r.chosen;
+      price = q.avgPrice;
+    } else {
+      if (!(o.price! > 0)) throw new RiskError('Give a limit price above zero.', 'price');
+      price = o.price!;
+    }
+    const v = venue as Venue;
+    const client = this.clients.get(v)!;
+    const st = client.state();
+    const notionalUsd = size * price;
+    const mid = midOf(this.feed(v), o.sym);
+
+    // Gross position in this market across both venues after the order, at mid.
+    let grossAfter = 0;
+    for (const [cv, c] of this.clients) {
+      const pos = c.state()?.positions.find((p) => p.sym === o.sym)?.size ?? 0;
+      const after = cv === v ? pos + (o.side === 'buy' ? size : -size) : pos;
+      grossAfter += Math.abs(after) * (midOf(this.feed(cv), o.sym) ?? price);
+    }
+
+    gate({
+      size,
+      notionalUsd,
+      reduceOnly: !!o.reduceOnly,
+      bookAgeMs: this.bookAge(v, o.sym),
+      settings: { ...settings, leverage },
+      lossTodayUsd: this.day().lossUsd,
+      grossAfterUsd: grossAfter,
+      sym: o.sym,
+      limitPrice: type === 'limit' ? price : undefined,
+      venueMid: mid,
+      slippageBps,
+      availableUsd: st?.availableUsd ?? null,
+    });
+
+    // Journal first: route, then the order as `sending`, then the venue's answer.
+    const id = randomUUID();
+    const now = Date.now();
+    const routeId = r
+      ? Number(
+          run(
+            'insert into routes (user_id, at, sym, side, size, chosen, pinned, saved_bps, quotes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            this.user.id, r.at, r.sym, r.side, r.size, r.chosen, o.venue === 'auto' ? null : v, r.savedBps, JSON.stringify(r.quotes),
+          ).lastInsertRowid,
+        )
+      : null;
+    run(
+      `insert into orders (id, user_id, venue, sym, side, size, kind, price, reduce_only, source, plan_id, route_id, venue_ref, status, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?)`,
+      id, this.user.id, v, o.sym, o.side, size, type, type === 'limit' ? price : null, o.reduceOnly ? 1 : 0, source, planId, routeId, id, now, now,
+    );
+    const record: OrderRecord = { id, venue: v, sym: o.sym, side: o.side, size, type, price: type === 'limit' ? price : null, status: 'sent', ref: null, route: r };
+    try {
+      const res = await client.place({
+        sym: o.sym,
+        side: o.side,
+        size,
+        type,
+        price: type === 'limit' ? price : undefined,
+        postOnly: type === 'limit' ? o.postOnly !== false : undefined,
+        reduceOnly: !!o.reduceOnly,
+        slippageBps,
+        leverage,
+        clientId: id,
+        onRef: (ref) => run('update orders set venue_ref = ? where id = ?', ref, id),
+      });
+      record.ref = res.ref;
+      const filled = get<{ n: number }>('select count(*) n from fills where user_id = ? and order_id = ?', this.user.id, id)!.n > 0;
+      record.status = filled ? 'filled' : res.status;
+      run("update orders set status = ?, venue_ref = coalesce(?, venue_ref), updated_at = ? where id = ? and status = 'sending'", res.status, res.ref, Date.now(), id);
+    } catch (e) {
+      record.status = 'rejected';
+      record.error = (e as Error).message;
+      run("update orders set status = 'rejected', error = ?, updated_at = ? where id = ?", record.error, Date.now(), id);
+    }
+    event(this.user.id, 'order', { id, venue: v, sym: o.sym, side: o.side, size, source, status: record.status, error: record.error });
+    this.push('order', record);
+    this.push('account', this.account());
+    return record;
+  }
+
+  private allFeeds() {
+    return VENUES.map((v) => this.feed(v));
+  }
+
+  /** Journal a fill once; link it to the Flume order that caused it, else mark it external. */
+  private onFill(f: VenueFill) {
+    const order = f.orderRef
+      ? get<{ id: string }>('select id from orders where user_id = ? and (id = ? or venue_ref = ?)', this.user.id, f.orderRef, f.orderRef)
+      : undefined;
+    const inserted = run(
+      `insert into fills (id, user_id, venue, sym, side, size, price, fee, liquidity, order_id, external, ts)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict(id) do nothing`,
+      f.id, this.user.id, f.venue, f.sym, f.side, f.size, f.price, f.fee, f.liquidity, order?.id ?? null, order ? 0 : 1, f.ts,
+    ).changes;
+    if (!inserted) return;
+    if (order) run("update orders set status = 'filled', updated_at = ? where id = ?", Date.now(), order.id);
+    for (const cb of this.fillListeners) cb(order?.id ?? null, f);
+    this.push('fill', { id: f.id, venue: f.venue, sym: f.sym, side: f.side, size: f.size, price: f.price, fee: f.fee, liquidity: f.liquidity, orderId: order?.id ?? null, external: order ? 0 : 1, ts: f.ts });
+  }
+
+  /** Close a market on one venue or every venue with reduce-only market orders. Allowed during a Kill. */
+  async close(sym: string, venue?: Venue, source: Source = 'manual', slippageBps?: number) {
+    const out: OrderRecord[] = [];
+    for (const [v, c] of this.clients) {
+      if (venue && v !== venue) continue;
+      const pos = c.state()?.positions.find((p) => p.sym === sym);
+      if (!pos || pos.size === 0) continue;
+      try {
+        out.push(await this.order({ sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), reduceOnly: true, venue: v, slippageBps }, source));
+      } catch (e) {
+        out.push({ id: randomUUID(), venue: v, sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
+  async cancelOrder(venue: Venue, ref: string) {
+    const c = this.clients.get(venue);
+    const o = c?.state()?.orders.find((x) => x.ref === ref);
+    if (!c || !o) throw new RiskError('That order is no longer open.');
+    await c.cancel(o.sym, ref);
+    run("update orders set status = 'cancelled', updated_at = ? where user_id = ? and (id = ? or venue_ref = ?) and status = 'resting'", Date.now(), this.user.id, ref, ref);
+    this.push('account', this.account());
+  }
+
+  // ── Kill & Resume (Blueprint §11.4) ────────────────────────────────────────
+  private killing = false;
+  async kill(reason: string) {
+    if (this.killing) return { results: [] as { venue: Venue; ok: boolean; error?: string }[] };
+    this.killing = true;
+    try {
+      this.stopPlans('killed');
+      const killed: Killed = { reason, at: Date.now() };
+      this.saveSettings({ killed });
+      const rounds: Record<Venue, number> = { pacifica: 3, phoenix: 6 };
+      const results = await Promise.all(
+        [...this.clients].map(async ([v, c]) => {
+          try {
+            await c.cancelAll();
+            for (let round = 0; round < rounds[v]; round++) {
+              const open = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
+              if (!open.length) break;
+              for (const p of open) await this.close(p.sym, v, 'kill', 150);
+              await c.refresh();
+            }
+            const left = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
+            if (left.length) throw new Error(`${left.map((p) => p.sym).join(', ')} still open`);
+            return { venue: v, ok: true };
+          } catch (e) {
+            return { venue: v, ok: false, error: (e as Error).message };
+          }
+        }),
+      );
+      event(this.user.id, 'killed', { reason, results });
+      this.push('killed', { reason, at: killed.at, results });
+      this.push('account', this.account());
+      return { results };
+    } finally {
+      this.killing = false;
+    }
+  }
+  resume() {
+    this.saveSettings({ killed: null });
+    event(this.user.id, 'resumed');
+    this.push('account', this.account());
+    return this.account();
+  }
+
+  // ── every 3 s: refresh, daily loss, stale-data Kill, push ────────────────
+  private async tick() {
+    await Promise.all([...this.clients.values()].map((c) => c.refresh().catch(() => {})));
+    if (!this.clients.size) return;
+    const d = today();
+    run('insert into day_marks (user_id, day, start_equity) values (?, ?, ?) on conflict do nothing', this.user.id, d, this.equity());
+    const day = this.day();
+    const s = this.settings();
+    if (!s.killed && day.lossUsd >= s.dailyLossUsd) void this.kill('daily_loss');
+    else if (day.lossUsd >= 0.7 * s.dailyLossUsd && this.warnedDay !== d) {
+      this.warnedDay = d;
+      event(this.user.id, 'loss_warning', { lossUsd: day.lossUsd, limitUsd: s.dailyLossUsd });
+      this.push('warning', { message: `Today's loss is ${fmt(day.lossUsd)} USD, 70% of your ${fmt(s.dailyLossUsd)} USD limit.` });
+    }
+    // A venue where the user is exposed whose feed stays silent past 15 s + 30 s triggers the Kill.
+    for (const [v, c] of this.clients) {
+      const exposed = (c.state()?.positions ?? []).some((p) => p.size !== 0);
+      if (!exposed || this.feed(v).live()) {
+        this.silentSince.delete(v);
+        continue;
+      }
+      const since = this.silentSince.get(v) ?? Date.now();
+      this.silentSince.set(v, since);
+      if (!s.killed && Date.now() - since > 30_000) void this.kill(`stale_data:${v}`);
+    }
+    this.push('account', this.account());
+  }
+
+  // ── history (05-API §A.9) ──────────────────────────────────────────────────
+  history(kind: 'orders' | 'fills' | 'routes' | 'events', limit: number) {
+    const uid = this.user.id;
+    if (kind === 'orders') return all('select * from orders where user_id = ? order by created_at desc limit ?', uid, limit);
+    if (kind === 'fills') return all('select * from fills where user_id = ? order by ts desc limit ?', uid, limit);
+    if (kind === 'routes') {
+      return all<{ quotes: string }>('select * from routes where user_id = ? order by id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
+    }
+    return all<{ detail: string }>('select * from events where user_id = ? order by id desc limit ?', uid, limit).map((e) => ({ ...e, detail: JSON.parse(e.detail) }));
+  }
+
+  /** Paper only: both venues back to the starting balance, no positions, no resting orders. */
+  async resetPaper() {
+    atomically(() => {
+      run('delete from paper_accounts where user_id = ?', this.user.id);
+      run('delete from day_marks where user_id = ?', this.user.id);
+    });
+    for (const v of VENUES) await this.connectVenue(v);
+    this.push('account', this.account());
+    return this.account();
+  }
+}
+
+export const STALE_BOOK_MS = STALE_MS;
+
+export type Account = ReturnType<Session['account']>;
+export type FillRow = { id: string; venue: Venue; sym: string; side: Side; size: number; price: number; fee: number; liquidity: 'maker' | 'taker' | null; order_id: string | null; external: number; ts: number };
+export type OrderRow = { id: string; venue: Venue; sym: string; side: Side; size: number; kind: 'market' | 'limit'; price: number | null; reduce_only: number; source: Source; plan_id: number | null; status: string; error: string | null; created_at: number };
+export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes'] };
+export type EventRow = { id: number; kind: string; detail: Record<string, unknown>; at: number };

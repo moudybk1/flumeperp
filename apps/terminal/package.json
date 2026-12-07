@@ -1,0 +1,42 @@
+{
+  "name": "flume-terminal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build:web": "esbuild web/src/main.tsx --bundle --splitting --minify --sourcemap --format=esm --target=es2022 --loader:.woff2=file --loader:.woff=file --outdir=web/dist",
+    "dev": "npm run build:web -- --watch=forever & node --disable-warning=ExperimentalWarning --env-file-if-exists=.env --watch-path=server server/main.ts",
+    "start": "npm run build:web && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/main.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "smoke": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/smoke.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.18.0",
+    "@fontsource-variable/azeret-mono": "^5.3.1",
+    "@fontsource-variable/schibsted-grotesk": "^5.3.1",
+    "@luxalgo/vela": "0.11.2",
+    "@solana/wallet-adapter-base": "0.9.28",
+    "@solana/wallet-adapter-phantom": "0.9.30",
+    "@solana/wallet-adapter-react": "0.15.40",
+    "@solana/wallet-adapter-react-ui": "0.9.40",
+    "@solana/wallet-adapter-solflare": "0.6.34",
+    "@solana/web3.js": "1.99.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9.3"
+  },
+  "optionalDependencies": {
+    "@ellipsis-labs/rise": "0.13.0",
+    "@solana/kit": "8.6.0"
+  }
+}

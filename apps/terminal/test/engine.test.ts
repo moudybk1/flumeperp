@@ -1,0 +1,199 @@
+// Routing math (Blueprint §11.1) and paper fills (§11.7). Run: npm test
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { route, sweep, type VenueBook } from '../server/engine/router.ts';
+import { applyFill, newPaperVenue } from '../server/venues/paper.ts';
+
+const book = (venue: VenueBook['venue'], bid: number, asks: [number, number][], takerFeeBps: number, tradable = true): VenueBook => ({
+  venue,
+  bids: [{ price: bid, size: 100 }],
+  asks: asks.map(([price, size]) => ({ price, size })),
+  takerFeeBps,
+  tradable,
+});
+const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('sweep walks levels best first and stops at the limit', () => {
+  const levels = [{ price: 100, size: 1 }, { price: 101, size: 1 }, { price: 103, size: 5 }];
+  assert.deepEqual(sweep(levels, 2, 102, 'buy'), { filled: 2, avg: 100.5 });
+  assert.deepEqual(sweep(levels, 5, 102, 'buy'), { filled: 2, avg: 100.5 }); // 103 is beyond the limit
+});
+
+test('fees decide the venue: the raw-cheaper book loses after its taker fee', () => {
+  // Pacifica asks 100.00 at 10 bps -> 100.100 all-in; Phoenix asks 100.05 at 3.5 bps -> 100.0850175 all-in.
+  const r = route('SOL', 'buy', 1, [book('pacifica', 99.99, [[100, 5]], 10), book('phoenix', 99.99, [[100.05, 5]], 3.5)], 50);
+  assert.equal(r.chosen, 'phoenix');
+  close(r.quotes[0]!.effectivePrice!, 100.1);
+  close(r.quotes[1]!.effectivePrice!, 100.0850175);
+  close(r.savedBps!, ((100.1 - 100.0850175) / 100.1) * 10_000); // against the worst complete venue
+});
+
+test('a venue that cannot fill the whole size within slippage is not chosen', () => {
+  // Pacifica is cheaper but holds 1 unit before the 50 bps limit; Phoenix fills 2.
+  const r = route('SOL', 'buy', 2, [book('pacifica', 99.9, [[100, 1], [110, 9]], 4), book('phoenix', 99.9, [[100.2, 5]], 3.5)], 50);
+  assert.equal(r.quotes[0]!.complete, false);
+  assert.equal(r.quotes[0]!.fillable, 1);
+  assert.equal(r.chosen, 'phoenix');
+  assert.equal(r.savedBps, 0); // the only complete venue
+});
+
+test('a stale venue is priced but not chosen; nothing complete and tradable means no route', () => {
+  const books = [book('pacifica', 99.9, [[100, 5]], 4, false), book('phoenix', 99.9, [[100.2, 5]], 3.5)];
+  assert.equal(route('SOL', 'buy', 1, books, 50).chosen, 'phoenix');
+  const none = route('SOL', 'buy', 1, [books[0]!], 50);
+  assert.equal(none.chosen, null);
+  assert.equal(none.savedBps, null);
+});
+
+test('a sell picks the highest all-in price', () => {
+  const bids = (venue: VenueBook['venue'], price: number, fee: number): VenueBook => ({
+    venue,
+    bids: [{ price, size: 5 }],
+    asks: [{ price: price + 0.1, size: 5 }],
+    takerFeeBps: fee,
+    tradable: true,
+  });
+  const r = route('BTC', 'sell', 1, [bids('pacifica', 100, 4), bids('phoenix', 100, 3.5)], 50);
+  assert.equal(r.chosen, 'phoenix'); // same bid, lower fee keeps more
+  close(r.savedBps!, ((100 * (1 - 0.00035) - 100 * (1 - 0.0004)) / (100 * (1 - 0.0004))) * 10_000);
+});
+
+test('paper fill: volume-weighted price plus taker fee; PnL realises when a position shrinks or flips', () => {
+  const acct = newPaperVenue(1000);
+  const r = route('SOL', 'buy', 2, [book('pacifica', 99.9, [[100, 1], [101, 1]], 4)], 300);
+  assert.equal(r.quotes[0]!.avgPrice, 100.5);
+
+  applyFill(acct, 'SOL', 'buy', 2, 100.5, 4); // fee 2 × 100.5 × 4 bps = 0.0804
+  close(acct.cash, 1000 - 0.0804);
+  assert.deepEqual(acct.positions, [{ sym: 'SOL', size: 2, entryPrice: 100.5 }]);
+
+  const { realized } = applyFill(acct, 'SOL', 'sell', 1, 110.5, 4); // +10 realised, fee 0.0442
+  close(realized, 10);
+  close(acct.cash, 1000 - 0.0804 + 10 - 0.0442);
+  assert.deepEqual(acct.positions, [{ sym: 'SOL', size: 1, entryPrice: 100.5 }]);
+
+  applyFill(acct, 'SOL', 'sell', 3, 90.5, 0); // closes 1 at -10, opens 2 short at 90.5
+  assert.deepEqual(acct.positions, [{ sym: 'SOL', size: -2, entryPrice: 90.5 }]);
+  close(acct.cash, 1000 - 0.0804 + 10 - 0.0442 - 10);
+});
+
+// ── Security and venue formats ───────────────────────────────────────────────
+import { b58decode, b58encode, keypairFromSeed, open as openBox, parseSecret, seal, verifyEd25519 } from '../server/crypto.ts';
+import { signedMessage } from '../server/venues/pacifica-live.ts';
+import { clampSettings, gate, RiskError, DEFAULTS } from '../server/engine/risk.ts';
+
+test('base58 round-trips and keeps leading zeros; keys in wallet formats sign and verify; damaged keys are refused', () => {
+  const bytes = Uint8Array.from([0, 0, 1, 2, 255, 128, 7]);
+  assert.deepEqual(b58decode(b58encode(bytes)), bytes);
+  assert.equal(b58encode(new Uint8Array(32)), '1'.repeat(32));
+  const seed = new Uint8Array(32).fill(7);
+  const kp = keypairFromSeed(seed);
+  const full = Uint8Array.from([...seed, ...kp.publicKey]);
+  for (const s of [b58encode(seed), b58encode(full), JSON.stringify([...full])]) assert.equal(parseSecret(s).address, kp.address);
+  const msg = new TextEncoder().encode('Sign in to Flume.');
+  assert.ok(verifyEd25519(msg, kp.sign(msg), kp.publicKey));
+  assert.ok(!verifyEd25519(msg, kp.sign(new TextEncoder().encode('other')), kp.publicKey));
+  const damaged = Uint8Array.from(full);
+  damaged[40]! ^= 1; // public half no longer matches the seed
+  assert.throws(() => parseSecret(b58encode(damaged)));
+});
+
+test('the vault opens with its key and refuses a wrong one', () => {
+  const key = new Uint8Array(32).fill(1);
+  const sealed = seal(key, new TextEncoder().encode('agent secret'));
+  assert.equal(new TextDecoder().decode(openBox(key, sealed)), 'agent secret');
+  assert.throws(() => openBox(new Uint8Array(32).fill(2), sealed));
+});
+
+test("Pacifica's signed message sorts keys at every level and is compact", () => {
+  const m = signedMessage('create_market_order', { symbol: 'SOL', side: 'bid', amount: '0.10', reduce_only: false, slippage_percent: '0.5', client_order_id: 'x' }, 1796601511765);
+  assert.equal(m, '{"data":{"amount":"0.10","client_order_id":"x","reduce_only":false,"side":"bid","slippage_percent":"0.5","symbol":"SOL"},"expiry_window":30000,"timestamp":1796601511765,"type":"create_market_order"}');
+});
+
+test('risk gate: limits refuse opening orders in order, closes pass, settings clamp to caps', () => {
+  const base = { size: 1, notionalUsd: 100, reduceOnly: false, bookAgeMs: 100, settings: { ...DEFAULTS }, lossTodayUsd: 0, grossAfterUsd: 100, sym: 'SOL', slippageBps: 50, availableUsd: 1000 };
+  assert.doesNotThrow(() => gate(base));
+  assert.throws(() => gate({ ...base, notionalUsd: 500 }), /This order is 500 USD; your limit per order is 250 USD\./);
+  assert.throws(() => gate({ ...base, settings: { ...DEFAULTS, killed: { reason: 'manual', at: 1 } } }), /Trading is stopped \(Kill\)/);
+  assert.throws(() => gate({ ...base, lossTodayUsd: 50 }), /Today's loss limit of 50 USD is reached/);
+  assert.throws(() => gate({ ...base, bookAgeMs: 12_000 }), /stale/);
+  // a reduce-only close passes the Kill, the loss limit and the size limits, but not stale data
+  assert.doesNotThrow(() => gate({ ...base, reduceOnly: true, notionalUsd: 5000, lossTodayUsd: 999, settings: { ...DEFAULTS, killed: { reason: 'manual', at: 1 } } }));
+  assert.throws(() => gate({ ...base, reduceOnly: true, bookAgeMs: null }), RiskError);
+  const s = clampSettings({ maxOrderUsd: 9e9, leverage: 50, slippageBps: 0 }, { orderUsd: 1000, positionUsd: 5000, dailyLossUsd: 200 });
+  assert.deepEqual([s.maxOrderUsd, s.leverage, s.slippageBps], [1000, 20, 1]);
+});
+
+import { paperClient } from '../server/venues/paper.ts';
+test('paper post-only: refused if it would cross; rests, then fills at its price with the maker fee when the book crosses', async () => {
+  const book = { bids: [{ price: 99, size: 10 }], asks: [{ price: 101, size: 10 }], at: Date.now() };
+  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), candles: async () => [], trades: async () => [] } as any;
+  const acct = newPaperVenue(1000);
+  const c = paperClient('pacifica', feed, acct, () => {});
+  const fills: any[] = [];
+  c.onFill((f) => fills.push(f));
+  await assert.rejects(c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'limit', price: 101, postOnly: true, slippageBps: 50, clientId: 'a' }));
+  assert.equal((await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'limit', price: 100, postOnly: true, slippageBps: 50, clientId: 'b' })).status, 'resting');
+  book.asks = [{ price: 100, size: 5 }]; // the real book trades through 100
+  await c.connect();
+  await new Promise((r) => setTimeout(r, 600));
+  c.close();
+  assert.equal(fills.length, 1);
+  assert.equal(fills[0].liquidity, 'maker');
+  assert.equal(fills[0].price, 100);
+  close(fills[0].fee, 100 * 1.5e-4);
+  assert.deepEqual(acct.positions, [{ sym: 'SOL', size: 1, entryPrice: 100 }]);
+});
+
+test('sign-in: the message names the domain and nonce; base58 and base64 signatures verify; a nonce works once; a wrong signer fails', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  process.env.DATA_DIR = mkdtempSync(`${tmpdir()}/flume-test-`);
+  const auth = await import('../server/auth.ts');
+  const kp = keypairFromSeed(new Uint8Array(32).fill(9));
+  const sign = (m: string) => kp.sign(new TextEncoder().encode(m));
+  const a = auth.nonce(kp.address);
+  assert.match(a.message, /^localhost:8787 wants you to sign in with your Solana account:\n/);
+  assert.match(a.message, new RegExp(`Nonce: ${a.nonce}\\n`));
+  assert.equal(auth.verifySignIn(a.nonce, b58encode(sign(a.message))).user.wallet, kp.address);
+  assert.throws(() => auth.verifySignIn(a.nonce, b58encode(sign(a.message))), /unknown or was already used/);
+  const b = auth.nonce(kp.address);
+  assert.ok(auth.verifySignIn(b.nonce, Buffer.from(sign(b.message)).toString('base64')).token);
+  const c = auth.nonce(kp.address);
+  const other = keypairFromSeed(new Uint8Array(32).fill(3));
+  assert.throws(() => auth.verifySignIn(c.nonce, b58encode(other.sign(new TextEncoder().encode(c.message)))), /does not match the wallet/);
+});
+
+import { clampSize, firstJsonObject, scalpExits, scalpSignal, trendOf, withMarket } from '../server/engine/agent.ts';
+test('agent rules: trend by the 20-bar EMA, a dip 2 ranges under it in an uptrend triggers a long, exits 3 ranges out', () => {
+  const bar = (i: number, close: number, range = 1) => ({ time: i * 60, open: close, high: close + range / 2, low: close - range / 2, close, volume: 0 });
+  const up = Array.from({ length: 60 }, (_, i) => bar(i, 100 + i * 0.1));
+  assert.equal(trendOf(up), 'bullish');
+  assert.equal(trendOf(up.map((b, i) => bar(i, 200 - b.close))), 'bearish');
+  assert.equal(withMarket('long', 'bullish'), true);
+  assert.equal(withMarket('short', 'bullish'), false);
+  assert.equal(withMarket('long', 'mixed'), false);
+  assert.equal(scalpSignal(up, 'long'), null); // no dip
+  const dip = [...up.slice(0, -1), bar(59, 101)]; // about 2.7 ranges under the average
+  const sig = scalpSignal(dip, 'long');
+  assert.ok(sig && sig.why.includes('a dip in an uptrend'));
+  assert.equal(scalpSignal(dip, 'short'), null);
+  assert.deepEqual(scalpExits('long', 100, 1), { tp: 103, sl: 97 });
+  assert.deepEqual(scalpExits('short', 100, 1), { tp: 97, sl: 103 });
+});
+
+test('governor bounds: size stays in 0..1 and rises at most 0.25 a review; the reply JSON is found however it is wrapped', () => {
+  assert.equal(clampSize(1.5, 1), 1);
+  assert.equal(clampSize(-1, 1), 0);
+  assert.equal(clampSize(1, 0.25), 0.5);
+  assert.equal(clampSize(0.3, 1), 0.3);
+  assert.deepEqual(firstJsonObject('```json\n{"market":"SOL","size_mult":0.5,"reason":"x"}\n``` done'), { market: 'SOL', size_mult: 0.5, reason: 'x' });
+});
+
+import { valuation } from '../server/venues/paper.ts';
+test('paper margin: each market at its own leverage, the account default for the rest', () => {
+  const acct = { cash: 1000, positions: [{ sym: 'SOL', size: 10, entryPrice: 100 }, { sym: 'BTC', size: 0.01, entryPrice: 50_000 }], leverage: { SOL: 10 } };
+  const v = valuation(acct, () => null, 5); // marks fall back to entry: SOL $1,000 at 10x, BTC $500 at the default 5x
+  close(v.available, 1000 - 100 - 100);
+  close(v.gross, 1500);
+});

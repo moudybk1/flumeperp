@@ -1,0 +1,222 @@
+// Pacifica live client (05-API §B.1). Every POST is signed with the user's agent key: the message
+// {type, timestamp, expiry_window, data} with keys sorted at every level, compact JSON, ed25519,
+// base58; the body is flat. Fills come from GET /trades/history, polled every 3 s.
+import { randomUUID } from 'node:crypto';
+import { b58encode, type Keypair } from '../crypto.ts';
+import type { Venue } from '../engine/router.ts';
+import { getJson } from './feed.ts';
+import { VenueError, type AccountState, type OpenOrder, type OrderRequest, type VenueClient, type VenueFill } from './types.ts';
+
+const REST = { mainnet: 'https://api.pacifica.fi/api/v1', testnet: 'https://test-api.pacifica.fi/api/v1' };
+
+export const sortKeys = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
+
+/** The exact bytes Pacifica verifies. */
+export const signedMessage = (type: string, data: object, timestamp: number, expiry_window = 30_000) =>
+  JSON.stringify(sortKeys({ data, expiry_window, timestamp, type }));
+
+/** A flat request body signed by `signer`; `agent` names the agent wallet, or null when the wallet itself signs. */
+export function signedBody(type: string, data: Record<string, unknown>, account: string, signer: Keypair, agent: string | null) {
+  const timestamp = Date.now();
+  const signature = b58encode(signer.sign(new TextEncoder().encode(signedMessage(type, data, timestamp))));
+  return { account, agent_wallet: agent, signature, timestamp, expiry_window: 30_000, ...data };
+}
+
+type Info = { lot: number; tick: number; minUsd: number; maxLeverage: number };
+const infoCache = new Map<string, Promise<Map<string, Info>>>();
+function marketInfo(network: 'mainnet' | 'testnet') {
+  let p = infoCache.get(network);
+  if (!p) {
+    p = getJson(`${REST[network]}/info`).then((r) => {
+      const m = new Map<string, Info>();
+      for (const x of r.data ?? []) {
+        if (x.instrument_type && x.instrument_type !== 'perpetual') continue;
+        m.set(x.symbol, { lot: Number(x.lot_size), tick: Number(x.tick_size), minUsd: Number(x.min_order_size), maxLeverage: Number(x.max_leverage) });
+      }
+      return m;
+    });
+    p.catch(() => infoCache.delete(network));
+    infoCache.set(network, p);
+  }
+  return p;
+}
+const decimals = (step: number) => Math.max(0, Math.round(-Math.log10(step)));
+const onStep = (v: number, step: number, mode: 'floor' | 'round') => {
+  const n = mode === 'floor' ? Math.floor(v / step + 1e-9) : Math.round(v / step);
+  return (n * step).toFixed(decimals(step));
+};
+
+/** Map a Pacifica error answer to a VenueError with Pacifica's own reason. */
+function venueError(status: number, body: any): VenueError {
+  const reason = String(body?.error ?? body?.message ?? `HTTP ${status}`);
+  if (status === 429) return new VenueError('rate_limited', `Pacifica rate-limited the request: ${reason}`);
+  if (status === 404 && /account not found/i.test(reason)) return new VenueError('no_account', reason);
+  if (status === 401 || status === 403 || /unauthori[sz]ed|verification failed|signer_invalid|signature_verification/i.test(`${reason} ${body?.error_id ?? ''}`)) {
+    return new VenueError('revoked', `Pacifica refused the agent key: ${reason}`);
+  }
+  if (status >= 500) return new VenueError('unavailable', `Pacifica unreachable: ${reason}`);
+  return new VenueError('rejected', `Pacifica: ${reason}`);
+}
+
+export async function pacificaPost(network: 'mainnet' | 'testnet', path: string, body: object) {
+  let res: Response;
+  try {
+    res = await fetch(`${REST[network]}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    throw new VenueError('unavailable', `Pacifica unreachable: ${(e as Error).message}`);
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.success === false) throw venueError(res.status, data);
+  return data?.data ?? data; // success answers come wrapped or bare
+}
+
+async function pacificaGet(network: 'mainnet' | 'testnet', path: string) {
+  let res: Response;
+  try {
+    res = await fetch(`${REST[network]}${path}`, { signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    throw new VenueError('unavailable', `Pacifica unreachable: ${(e as Error).message}`);
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.success === false) throw venueError(res.status, data);
+  return data?.data ?? data;
+}
+
+export type PacificaOptions = {
+  network: 'mainnet' | 'testnet';
+  wallet: string; // the account (main wallet)
+  agent: Keypair; // signs every order
+  builderCode: string | null; // only once the wallet approved it
+};
+
+/** Sign a test cancel with a random client id: proves Pacifica accepts this agent for this account. */
+export async function probeAgent(o: PacificaOptions) {
+  try {
+    await pacificaPost(o.network, '/orders/cancel', signedBody('cancel_order', { symbol: 'BTC', client_order_id: randomUUID() }, o.wallet, o.agent, o.agent.address));
+  } catch (e) {
+    // The order does not exist: the signature itself was accepted.
+    if (e instanceof VenueError && e.code === 'rejected') return;
+    throw e;
+  }
+}
+
+export function pacificaLive(o: PacificaOptions): VenueClient {
+  const venue: Venue = 'pacifica';
+  let last: AccountState | null = null;
+  let timer: NodeJS.Timeout | undefined;
+  let since = Date.now(); // fills before the session started are history, not news
+  const seen = new Set<string>();
+  const listeners: ((f: VenueFill) => void)[] = [];
+  const leverageSet = new Map<string, number>();
+  const post = (path: string, type: string, data: Record<string, unknown>) => pacificaPost(o.network, path, signedBody(type, data, o.wallet, o.agent, o.agent.address));
+
+  async function refresh(): Promise<AccountState> {
+    const [acct, positions, orders] = await Promise.all([
+      pacificaGet(o.network, `/account?account=${o.wallet}`),
+      pacificaGet(o.network, `/positions?account=${o.wallet}`),
+      pacificaGet(o.network, `/orders?account=${o.wallet}`).catch(() => []),
+    ]);
+    last = {
+      equityUsd: Number(acct.account_equity ?? acct.balance ?? 0),
+      availableUsd: Number(acct.available_to_spend ?? 0),
+      positions: (positions ?? []).map((p: any) => ({ sym: p.symbol, size: Number(p.amount) * (p.side === 'ask' ? -1 : 1), entryPrice: Number(p.entry_price) })),
+      orders: (orders ?? []).map(
+        (x: any): OpenOrder => ({
+          ref: x.client_order_id ?? String(x.order_id),
+          sym: x.symbol,
+          side: x.side === 'ask' ? 'sell' : 'buy',
+          size: Number(x.initial_amount ?? x.amount),
+          filled: Number(x.filled_amount ?? 0),
+          price: Number(x.price ?? x.initial_price),
+          reduceOnly: !!x.reduce_only,
+          external: !x.client_order_id,
+          at: Number(x.created_at ?? Date.now()),
+        }),
+      ),
+      at: Date.now(),
+    };
+    return last;
+  }
+
+  async function pollFills() {
+    const rows = await pacificaGet(o.network, `/trades/history?account=${o.wallet}&start_time=${since}&limit=100`).catch(() => []);
+    for (const t of rows ?? []) {
+      const id = `pacifica:${t.history_id}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      since = Math.max(since, Number(t.created_at) - 60_000);
+      const f: VenueFill = {
+        id,
+        venue,
+        sym: t.symbol,
+        side: t.side === 'open_long' || t.side === 'close_short' ? 'buy' : 'sell',
+        size: Number(t.amount),
+        price: Number(t.price),
+        fee: Number(t.fee ?? 0),
+        liquidity: t.event_type === 'fulfill_maker' ? 'maker' : 'taker',
+        orderRef: t.client_order_id ?? (t.order_id != null ? String(t.order_id) : null),
+        ts: Number(t.created_at),
+      };
+      for (const cb of listeners) cb(f);
+    }
+  }
+
+  return {
+    venue,
+    async connect() {
+      const s = await refresh(); // 404 Account not found → no_account
+      timer ??= setInterval(() => void Promise.all([refresh(), pollFills()]).catch(() => {}), 3_000);
+      timer.unref();
+      return s;
+    },
+    close() {
+      clearInterval(timer);
+      timer = undefined;
+    },
+    state: () => last,
+    refresh,
+    async place(r: OrderRequest) {
+      const info = (await marketInfo(o.network)).get(r.sym);
+      if (!info) throw new VenueError('rejected', `Pacifica does not list ${r.sym}.`);
+      const amount = onStep(r.size, info.lot, 'floor');
+      if (Number(amount) <= 0) throw new VenueError('rejected', `The size is below Pacifica's lot of ${info.lot} ${r.sym}.`);
+      if (!r.reduceOnly && r.leverage && leverageSet.get(r.sym) !== r.leverage) {
+        await post('/account/leverage', 'update_leverage', { symbol: r.sym, leverage: Math.min(r.leverage, info.maxLeverage) });
+        leverageSet.set(r.sym, r.leverage);
+      }
+      const common = { symbol: r.sym, amount, side: r.side === 'buy' ? 'bid' : 'ask', reduce_only: !!r.reduceOnly, client_order_id: r.clientId, ...(o.builderCode ? { builder_code: o.builderCode } : {}) };
+      r.onRef?.(r.clientId);
+      if (r.type === 'market') {
+        const out = await post('/orders/create_market', 'create_market_order', { ...common, slippage_percent: (r.slippageBps / 100).toString() });
+        return { ref: r.clientId, status: 'sent', venueOrderId: out?.order_id };
+      }
+      const price = onStep(r.price!, info.tick, 'round');
+      await post('/orders/create', 'create_order', { ...common, price, tif: r.postOnly === false ? 'GTC' : 'ALO' });
+      return { ref: r.clientId, status: 'resting' };
+    },
+    async cancel(sym, ref) {
+      await post('/orders/cancel', 'cancel_order', { symbol: sym, client_order_id: ref });
+    },
+    async cancelAll() {
+      await post('/orders/cancel_all', 'cancel_all_orders', { all_symbols: true, exclude_reduce_only: false });
+    },
+    async flatten(slippageBps) {
+      for (let round = 0; round < 3; round++) {
+        const s = await refresh();
+        const open = s.positions.filter((p) => p.size !== 0);
+        if (!open.length) return;
+        for (const p of open) {
+          await this.place({ sym: p.sym, side: p.size > 0 ? 'sell' : 'buy', size: Math.abs(p.size), type: 'market', reduceOnly: true, slippageBps, clientId: randomUUID() }).catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      if ((await refresh()).positions.some((p) => p.size !== 0)) throw new VenueError('rejected', 'Pacifica positions remain after three rounds.');
+    },
+    onFill(cb) {
+      listeners.push(cb);
+    },
+  };
+}
+
+export const pacificaRead = pacificaGet;

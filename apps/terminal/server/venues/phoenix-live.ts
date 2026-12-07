@@ -1,0 +1,292 @@
+// Phoenix live client (05-API §B.2) through Ellipsis Labs' Rise SDK and @solana/kit, both optional
+// dependencies loaded only here (live mode). Orders are Solana transactions signed by Flume's delegate,
+// the trader account's position authority; withdrawals stay with the wallet.
+import { config } from '../config.ts';
+import type { Venue } from '../engine/router.ts';
+import { getJson } from './feed.ts';
+import { VenueError, type AccountState, type OrderRequest, type VenueClient, type VenueFill } from './types.ts';
+
+const API = 'https://perp-api.phoenix.trade/v1';
+type Sdk = { rise: any; kit: any };
+let sdkP: Promise<Sdk> | null = null;
+let clientP: Promise<any> | null = null;
+
+export function sdk(): Promise<Sdk> {
+  sdkP ??= Promise.all([import('@ellipsis-labs/rise'), import('@solana/kit')])
+    .then(([rise, kit]) => ({ rise, kit }))
+    .catch(() => {
+      sdkP = null;
+      throw new VenueError('not_installed', 'Phoenix trading is not installed on this server (npm install with optional dependencies).');
+    });
+  return sdkP;
+}
+export async function phoenixClient() {
+  clientP ??= sdk().then(async ({ rise }) => {
+    const c = rise.createPhoenixClient({ rpcUrl: config.rpcUrl, ws: false });
+    await c.exchange.ready();
+    return c;
+  });
+  clientP.catch(() => (clientP = null));
+  return clientP;
+}
+export async function rpc() {
+  const { kit } = await sdk();
+  return kit.createSolanaRpc(config.rpcUrl);
+}
+
+// ── chain helpers ────────────────────────────────────────────────────────────
+const LAMPORTS = 1_000_000_000;
+
+export async function solBalance(addr: string) {
+  const { kit } = await sdk();
+  const { value } = await (await rpc()).getBalance(kit.address(addr)).send();
+  return Number(value) / LAMPORTS;
+}
+
+/** A SystemProgram transfer instruction (index 2: lamports as u64 LE). */
+export async function transferIx(from: string, to: string, lamports: bigint) {
+  const { kit } = await sdk();
+  const data = new Uint8Array(12);
+  const dv = new DataView(data.buffer);
+  dv.setUint32(0, 2, true);
+  dv.setBigUint64(4, lamports, true);
+  return {
+    programAddress: kit.address('11111111111111111111111111111111'),
+    accounts: [
+      { address: kit.address(from), role: kit.AccountRole.WRITABLE_SIGNER },
+      { address: kit.address(to), role: kit.AccountRole.WRITABLE },
+    ],
+    data,
+  };
+}
+
+/** A legacy transaction: compute budget (400,000 units, configured unit price) then the instructions. */
+export async function compileLegacy(feePayer: string, ixs: unknown[]) {
+  const { rise, kit } = await sdk();
+  const { value: bh } = await (await rpc()).getLatestBlockhash({ commitment: 'confirmed' }).send();
+  const price = new Uint8Array(9);
+  price[0] = 3;
+  new DataView(price.buffer).setBigUint64(1, BigInt(config.priorityMicroLamports), true);
+  const cuPrice = { programAddress: kit.address('ComputeBudget111111111111111111111111111111'), data: price };
+  const msg = kit.pipe(
+    kit.createTransactionMessage({ version: 'legacy' }),
+    (m: any) => kit.setTransactionMessageFeePayer(kit.address(feePayer), m),
+    (m: any) => kit.setTransactionMessageLifetimeUsingBlockhash(bh, m),
+    (m: any) => kit.appendTransactionMessageInstructions([rise.buildSetComputeUnitLimitIx(400_000), cuPrice, ...ixs], m),
+  );
+  return kit.compileTransaction(msg);
+}
+
+/** Send a fully signed transaction and wait (up to 45 s) for confirmation. */
+export async function sendAndConfirm(signed: any) {
+  const { kit } = await sdk();
+  const r = await rpc();
+  const sig = kit.getSignatureFromTransaction(signed);
+  try {
+    await r.sendTransaction(kit.getBase64EncodedWireTransaction(signed), { encoding: 'base64', maxRetries: 3n, preflightCommitment: 'confirmed' }).send();
+  } catch (e) {
+    throw new VenueError('rejected', `Solana did not accept the transaction: ${(e as Error).message}`);
+  }
+  for (let i = 0; i < 45; i++) {
+    await new Promise((res) => setTimeout(res, 1000));
+    const { value } = await r.getSignatureStatuses([sig]).send();
+    const st = value?.[0];
+    if (st?.err) throw new VenueError('rejected', `The transaction failed on Solana: ${JSON.stringify(st.err, (_, v) => (typeof v === 'bigint' ? String(v) : v))}`);
+    if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) return sig as string;
+  }
+  throw new VenueError('unavailable', `Not confirmed within 45 s (${sig}). Check it on a Solana explorer.`);
+}
+
+// ── Phoenix reads ────────────────────────────────────────────────────────────
+export async function traderState(wallet: string) {
+  return getJson(`${API}/trader/state/${wallet}?traderPdaIndex=0`);
+}
+export async function hasAccount(wallet: string) {
+  const s = await traderState(wallet);
+  return (s?.snapshot?.subaccounts?.length ?? 0) > 0 && s?.snapshot?.capabilities?.state !== 'uninitialized';
+}
+/** The trader account's current position authority, read from chain. */
+export async function positionAuthority(wallet: string) {
+  const { rise } = await sdk();
+  const c = await phoenixClient();
+  const pda = await c.pda.getTraderAddress({ authority: wallet, traderPdaIndex: 0, subaccountIndex: 0, phoenixProgramAddress: c.pda.getProgramAddress() });
+  const acct = await c.rpc.accounts.fetchAccount(pda);
+  const data = acct?.data ?? acct;
+  return data ? String(rise.getTraderDecoder().decode(data).positionAuthority) : null;
+}
+
+let lotsP: Promise<Map<string, number>> | null = null;
+const lotDecimals = () => {
+  lotsP ??= getJson(`${API}/view/exchange/markets`).then((ms: any[]) => new Map(ms.map((m) => [m.symbol, m.baseLotsDecimals as number])));
+  lotsP.catch(() => (lotsP = null));
+  return lotsP;
+};
+const num = (x: any) => (x == null ? 0 : typeof x === 'number' ? x : typeof x === 'object' ? Number(x.ui ?? x.value ?? 0) : Number(x));
+
+export type PhoenixOptions = {
+  wallet: string; // the trader account's authority
+  delegateSecret: Uint8Array; // 64 bytes, held only in memory while the session runs
+  feePayerSecret: Uint8Array | null; // operator pays fees when set
+  mid: (sym: string) => number | null;
+  markets: string[];
+};
+
+export function phoenixLive(o: PhoenixOptions): VenueClient {
+  const venue: Venue = 'phoenix';
+  let last: AccountState | null = null;
+  let timer: NodeJS.Timeout | undefined;
+  let since = Date.now();
+  const seen = new Set<string>();
+  const listeners: ((f: VenueFill) => void)[] = [];
+  let keys: { delegate: any; delegateAddr: string; payer: any; payerAddr: string } | null = null;
+
+  async function signers() {
+    if (keys) return keys;
+    const { kit } = await sdk();
+    const delegate = await kit.createKeyPairFromBytes(o.delegateSecret);
+    const delegateAddr = String(await kit.getAddressFromPublicKey(delegate.publicKey));
+    const payer = o.feePayerSecret ? await kit.createKeyPairFromBytes(o.feePayerSecret) : delegate;
+    const payerAddr = o.feePayerSecret ? String(await kit.getAddressFromPublicKey(payer.publicKey)) : delegateAddr;
+    return (keys = { delegate, delegateAddr, payer, payerAddr });
+  }
+
+  async function refresh(): Promise<AccountState> {
+    const [s, dec] = await Promise.all([traderState(o.wallet), lotDecimals()]);
+    const sub = s?.snapshot?.subaccounts?.find((x: any) => x.subaccountIndex === 0) ?? s?.snapshot?.subaccounts?.[0];
+    if (!sub) throw new VenueError('no_account', 'No Phoenix account for this wallet yet. Open and fund it on phoenix.trade first.');
+    const equity = num(sub.margin?.portfolioValue ?? sub.margin?.effectiveCollateral ?? sub.collateral);
+    const initial = num(sub.margin?.initialMargin);
+    last = {
+      equityUsd: equity,
+      availableUsd: equity - initial,
+      positions: (sub.positions ?? []).map((p: any) => ({ sym: p.symbol, size: num(p.basePositionLots) / 10 ** (dec.get(p.symbol) ?? 0), entryPrice: num(p.entryPriceUsd) })).filter((p: any) => p.size !== 0),
+      orders: [], // market orders only through the delegate; resting orders live on Pacifica
+      at: Date.now(),
+    };
+    return last;
+  }
+
+  async function pollFills() {
+    const [r, dec] = await Promise.all([getJson(`${API}/users/${o.wallet}/trades_v2?trader_pda_index=0&subaccount_index=0&limit=100`), lotDecimals()]);
+    for (const t of r?.data ?? r?.trades ?? (Array.isArray(r) ? r : [])) {
+      const ts = typeof t.timestamp === 'number' ? t.timestamp * (t.timestamp < 1e12 ? 1000 : 1) : Date.parse(t.timestamp);
+      const id = `phoenix:${t.fillId ?? `${t.signature}:${t.marketSymbol}`}`;
+      if (seen.has(id) || ts < since - 5_000) {
+        seen.add(id);
+        continue;
+      }
+      seen.add(id);
+      const delta = num(t.baseLotsDelta) / 10 ** (dec.get(t.marketSymbol) ?? 0);
+      const f: VenueFill = {
+        id,
+        venue,
+        sym: t.marketSymbol,
+        side: delta > 0 ? 'buy' : 'sell',
+        size: Math.abs(delta),
+        price: num(t.price),
+        fee: Math.abs(num(t.fees)),
+        liquidity: String(t.liquidity ?? '').toLowerCase().includes('maker') ? 'maker' : 'taker',
+        orderRef: t.signature ?? null,
+        ts,
+      };
+      for (const cb of listeners) cb(f);
+    }
+  }
+
+  async function needSol() {
+    const k = await signers();
+    if (o.feePayerSecret) return;
+    if ((await solBalance(k.delegateAddr)) < 0.002) {
+      throw new VenueError('rejected', `Flume's Phoenix delegate (${k.delegateAddr.slice(0, 4)}…${k.delegateAddr.slice(-4)}) needs SOL for transaction fees: send it 0.01 SOL.`);
+    }
+  }
+
+  async function sendIxs(ixs: unknown[], onRef?: (ref: string) => void) {
+    const { kit } = await sdk();
+    const k = await signers();
+    const tx = await compileLegacy(k.payerAddr, ixs);
+    const signed = await kit.signTransaction(o.feePayerSecret ? [k.payer, k.delegate] : [k.delegate], tx);
+    onRef?.(kit.getSignatureFromTransaction(signed)); // the journal holds the signature before it is sent
+    return sendAndConfirm(signed);
+  }
+
+  const client: VenueClient = {
+    venue,
+    async connect() {
+      const k = await signers();
+      const pa = await positionAuthority(o.wallet);
+      if (pa !== k.delegateAddr) throw new VenueError('revoked', "Phoenix refused Flume's delegate (the account names another position authority). Delegate trading again on the Venues page.");
+      const s = await refresh();
+      timer ??= setInterval(() => void Promise.all([refresh(), pollFills()]).catch(() => {}), 2_500);
+      timer.unref();
+      return s;
+    },
+    close() {
+      clearInterval(timer);
+      timer = undefined;
+    },
+    state: () => last,
+    refresh,
+    async place(r: OrderRequest) {
+      if (r.type !== 'market') throw new VenueError('rejected', 'Limit orders rest on Pacifica.');
+      await needSol();
+      const { rise } = await sdk();
+      const c = await phoenixClient();
+      const k = await signers();
+      const dec = (await lotDecimals()).get(r.sym) ?? 0;
+      const baseUnits = (Math.floor(r.size * 10 ** dec + 1e-9) / 10 ** dec).toFixed(dec);
+      if (Number(baseUnits) <= 0) throw new VenueError('rejected', `The size is below Phoenix's lot for ${r.sym}.`);
+      const m = o.mid(r.sym);
+      const priceLimitUsd = m ? (r.side === 'buy' ? m * (1 + r.slippageBps / 10_000) : m * (1 - r.slippageBps / 10_000)) : null;
+      const orderPacket = await c.orderPackets.buildMarketOrderPacket({
+        symbol: r.sym,
+        side: r.side === 'buy' ? rise.Side.Bid : rise.Side.Ask,
+        baseUnits,
+        ...(priceLimitUsd ? { priceLimitUsd: priceLimitUsd.toFixed(6) } : {}),
+        ...(r.reduceOnly ? { orderFlags: rise.OrderFlags.ReduceOnly } : {}),
+      });
+      const ix = await c.ixs.placeMarketOrder({ authority: o.wallet, positionAuthority: k.delegateAddr, symbol: r.sym, orderPacket, traderPdaIndex: 0, traderSubaccountIndex: 0 });
+      const sig = await sendIxs([ix], r.onRef);
+      return { ref: sig, status: 'sent' };
+    },
+    async cancel() {
+      throw new VenueError('rejected', 'Phoenix holds no resting Flume orders.');
+    },
+    async cancelAll() {
+      // To verify: Phoenix does not document cancels by the position authority (MVP §10).
+      await needSol();
+      const c = await phoenixClient();
+      const k = await signers();
+      const ixs = await Promise.all(o.markets.map((symbol) => c.ixs.buildCancelAll({ authority: o.wallet, positionAuthority: k.delegateAddr, symbol, traderPdaIndex: 0, traderSubaccountIndex: 0 })));
+      await sendIxs(ixs);
+    },
+    async flatten(slippageBps) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const s = await refresh();
+        const open = s.positions.filter((p) => p.size !== 0);
+        if (!open.length) return;
+        for (const p of open) {
+          await client.place({ sym: p.sym, side: p.size > 0 ? 'sell' : 'buy', size: Math.abs(p.size), type: 'market', reduceOnly: true, slippageBps, clientId: crypto.randomUUID() }).catch(() => {});
+        }
+      }
+      if ((await refresh()).positions.length) throw new VenueError('rejected', 'Phoenix positions remain after six attempts.');
+    },
+    onFill(cb) {
+      listeners.push(cb);
+    },
+  };
+  void since;
+  return client;
+}
+
+/** Return what is left on a delegate to the wallet (after a revoke), minus the fee. */
+export async function returnDelegateSol(delegateSecret: Uint8Array, wallet: string) {
+  const { kit } = await sdk();
+  const kp = await kit.createKeyPairFromBytes(delegateSecret);
+  const addr = String(await kit.getAddressFromPublicKey(kp.publicKey));
+  const bal = BigInt(Math.floor((await solBalance(addr)) * LAMPORTS));
+  const fee = 10_000n + BigInt(Math.ceil((config.priorityMicroLamports * 400_000) / 1_000_000)); // base fee + priority
+  if (bal <= fee) return null;
+  const tx = await compileLegacy(addr, [await transferIx(addr, wallet, bal - fee)]);
+  return sendAndConfirm(await kit.signTransaction([kp], tx));
+}

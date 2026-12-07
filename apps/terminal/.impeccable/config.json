@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "web/src/styles.css"
+        ],
+        "createdAt": "2026-12-07T15:13:38.294Z",
+        "reason": "brand spec: flume-brand-identity/04-design-system/ui-component-specs.md §1.3 prescribes toasts with a 3px left accent border, §2.1 a 1px cyan left highlight on the winning route row"
+      }
+    ]
+  }
+}

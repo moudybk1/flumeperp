@@ -1,0 +1,257 @@
+// Venues: connect Pacifica (an agent key you create there) and Phoenix (your wallet names Flume's
+// delegate as the account's trading authority). Paper servers need no keys.
+import { useEffect, useState } from 'react';
+import { api, ApiError, fmtUsd, shortAddr, usePoll, VENUE_NAMES, type Venue } from '../api.ts';
+import { useApp } from '../store.tsx';
+import { Badge, Card, Field } from '../ui.tsx';
+import { fromBase64, toBase64, useFlumeWallet } from '../wallet.ts';
+import { b58 } from '../b58.ts';
+
+type VenueRow = { venue: Venue; name: string; key: { pubkey: string; status: string; addedAt: number } | null; state?: { state: string; message: string | null } };
+type Delegate = { delegate: string | null; status: string; feePayer: 'flume' | 'delegate'; delegateSol: number | null; account: boolean };
+type Builder = { code: string | null; approved: boolean; maxFeeRate: string };
+
+const STATE_TONE: Record<string, 'ok' | 'warn' | 'bad' | undefined> = { connected: 'ok', not_connected: undefined, error: 'bad', revoked: 'warn' };
+
+export function VenuesPage() {
+  const { config, account, me, bump, toast, refresh } = useApp();
+  const live = config?.mode === 'live';
+  const rows = usePoll<VenueRow[]>(me && !me.guest ? '/venues' : null, 15_000, bump);
+  const stateOf = (v: Venue) => account?.venues.find((x) => x.venue === v);
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <h1>Venues</h1>
+        <p>Flume trades your own accounts with credentials you can revoke. It never holds your funds or your wallet&apos;s key.</p>
+      </header>
+      {!live && (
+        <p className="notice">
+          This server runs in paper mode: real books from both venues, simulated fills, a {fmtUsd(config?.paperBalanceUsd ?? 1000).replace('.00', '')} paper balance on each venue. No keys needed: open
+          Trade or Delta-neutral and start.
+        </p>
+      )}
+      <div className="grid-2">
+        {(['pacifica', 'phoenix'] as Venue[]).map((v) => {
+          const st = stateOf(v);
+          return (
+            <Card
+              key={v}
+              title={VENUE_NAMES[v]}
+              aside={<Badge tone={STATE_TONE[st?.state ?? 'not_connected']}>{(st?.state ?? 'not_connected').replace('_', ' ')}</Badge>}
+            >
+              <div className="stats-strip">
+                <div>
+                  <span>Equity</span>
+                  <b className="num">{fmtUsd(st?.equityUsd)}</b>
+                </div>
+                <div>
+                  <span>Free margin</span>
+                  <b className="num">{fmtUsd(st?.availableUsd)}</b>
+                </div>
+                <div>
+                  <span>Positions</span>
+                  <b className="num">{st?.positions.length ?? 0}</b>
+                </div>
+                <div>
+                  <span>Open orders</span>
+                  <b className="num">{st?.orders.length ?? 0}</b>
+                </div>
+              </div>
+              {st?.message && <p className="notice bad">{st.message}</p>}
+              {!live ? (
+                <div className="stack">
+                  <p className="muted">Paper account on {VENUE_NAMES[v]}&apos;s live book. Fills are simulated at the volume-weighted book price plus the venue&apos;s fee.</p>
+                  <div className="kv-block">
+                    <b>On a live server</b>
+                    {v === 'pacifica' ? (
+                      <ol className="steps-list">
+                        <li>Deposit on Pacifica with your wallet.</li>
+                        <li>Create an agent key on Pacifica and paste it here. Flume refuses your wallet&apos;s own key.</li>
+                        <li>Flume checks it with a signed test request, then seals it. You can delete the agent key on Pacifica at any time.</li>
+                      </ol>
+                    ) : (
+                      <ol className="steps-list">
+                        <li>Open and fund a Phoenix trader account with your wallet.</li>
+                        <li>Your wallet signs one transaction naming Flume&apos;s delegate as the account&apos;s trading authority.</li>
+                        <li>Phoenix keeps withdrawals with your wallet. Revoke any time, here or on Phoenix.</li>
+                      </ol>
+                    )}
+                  </div>
+                </div>
+              ) : me?.guest || !me?.wallet ? (
+                <p className="notice">Sign in with your wallet to connect {VENUE_NAMES[v]}.</p>
+              ) : v === 'pacifica' ? (
+                <PacificaConnect row={rows?.find((r) => r.venue === 'pacifica')} onDone={refresh} toast={toast} />
+              ) : (
+                <PhoenixConnect wallet={me.wallet} onDone={refresh} toast={toast} />
+              )}
+            </Card>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () => void; toast: (t: string, tone?: 'ok' | 'bad' | 'warn') => void }) {
+  const { me } = useApp();
+  const w = useFlumeWallet();
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const builder = usePoll<Builder>('/venues/pacifica/builder', 60_000);
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/venues/pacifica/key', { secret });
+      setSecret('');
+      toast('Pacifica connected.');
+      onDone();
+    } catch (e) {
+      setError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function remove() {
+    if (!confirm('Remove the Pacifica key from Flume? Also delete the agent key on Pacifica.')) return;
+    try {
+      await api('/venues/pacifica/key', undefined, 'DELETE');
+      toast('Pacifica key removed. Delete the agent key on Pacifica too.', 'warn');
+      onDone();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+  }
+  async function approve() {
+    try {
+      const { message } = await api<{ message: string }>('/venues/pacifica/builder/message', {});
+      const sig = await w.signMessage(new TextEncoder().encode(message), me!.wallet);
+      await api('/venues/pacifica/builder/submit', { signature: b58(sig) });
+      toast('Builder fee approved on Pacifica.');
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+  }
+
+  return (
+    <div className="stack">
+      <ol className="steps-list">
+        <li>Deposit on Pacifica with this wallet.</li>
+        <li>
+          Create an agent key at{' '}
+          <a href="https://app.pacifica.fi/apikey" target="_blank" rel="noreferrer">
+            app.pacifica.fi/apikey
+          </a>
+          .
+        </li>
+        <li>Paste the agent&apos;s private key here. Flume checks it with a signed test request, then seals it.</li>
+      </ol>
+      {row?.key ? (
+        <div className="kv-block">
+          <div className="kv">
+            <span>Agent key</span>
+            <span className="num">
+              {shortAddr(row.key.pubkey)} · {row.key.status}
+            </span>
+          </div>
+          <button type="button" className="mini-btn" onClick={remove}>
+            Remove key
+          </button>
+        </div>
+      ) : (
+        <>
+          <Field label="Agent private key" error={error} hint="Never paste your wallet's own key: Flume refuses it.">
+            <input className="input num" type="password" autoComplete="off" spellCheck={false} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Base58 or [byte array]" />
+          </Field>
+          <button type="button" className="submit cyan" disabled={busy || !secret.trim()} onClick={save}>
+            {busy ? 'Checking with Pacifica…' : 'Validate and save'}
+          </button>
+        </>
+      )}
+      {builder?.code && (
+        <div className="kv-block">
+          <p className="muted">
+            Flume&apos;s fee is {(Number(builder.maxFeeRate) * 10_000).toFixed(1)} bps of each order it sends to Pacifica. Your wallet approves it once with a signed message; you can revoke it on Pacifica.
+          </p>
+          {builder.approved ? (
+            <Badge tone="ok">Approved</Badge>
+          ) : (
+            <button type="button" className="mini-btn" onClick={approve}>
+              Approve with my wallet
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PhoenixConnect({ wallet, onDone, toast }: { wallet: string; onDone: () => void; toast: (t: string, tone?: 'ok' | 'bad' | 'warn') => void }) {
+  const w = useFlumeWallet();
+  const [n, setN] = useState(0);
+  const d = usePoll<Delegate>('/venues/phoenix/delegate', 20_000, n);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {}, [d]);
+
+  async function run(revoke: boolean) {
+    setBusy(true);
+    try {
+      const built = await api<{ transaction: string; delegate: string }>('/venues/phoenix/delegate', { revoke });
+      const signed = await w.signTransaction(fromBase64(built.transaction), wallet);
+      await api('/venues/phoenix/delegate/submit', { transaction: toBase64(signed) });
+      toast(revoke ? 'Phoenix delegation revoked.' : `Phoenix delegation active (${shortAddr(built.delegate)}).`);
+      setN((x) => x + 1);
+      onDone();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const active = d?.status === 'active';
+  return (
+    <div className="stack">
+      <ol className="steps-list">
+        <li>
+          Open and fund a Phoenix trader account with this wallet on{' '}
+          <a href="https://phoenix.trade" target="_blank" rel="noreferrer">
+            phoenix.trade
+          </a>
+          .
+        </li>
+        <li>Press Delegate trading: your wallet signs one transaction naming Flume&apos;s delegate as the account&apos;s trading authority.</li>
+        <li>Phoenix keeps withdrawals with your wallet. Revoke any time, here or on Phoenix.</li>
+      </ol>
+      {d && !d.account && <p className="notice">No Phoenix account for this wallet yet. Open and fund it on phoenix.trade first.</p>}
+      {d?.delegate && (
+        <div className="kv-block">
+          <div className="kv">
+            <span>Delegate</span>
+            <span className="num">
+              {shortAddr(d.delegate)} · {d.status}
+            </span>
+          </div>
+          <div className="kv">
+            <span>Delegate SOL for fees</span>
+            <span className={`num ${d.feePayer === 'delegate' && (d.delegateSol ?? 0) < 0.002 ? 'down' : ''}`}>{d.feePayer === 'flume' ? 'Flume pays the fees' : `${(d.delegateSol ?? 0).toFixed(4)} SOL`}</span>
+          </div>
+          {d.feePayer === 'delegate' && active && (d.delegateSol ?? 0) < 0.002 && <p className="notice warn">The delegate is low on SOL: send it 0.01 SOL so orders can land.</p>}
+        </div>
+      )}
+      {active ? (
+        <button type="button" className="mini-btn" disabled={busy} onClick={() => run(true)}>
+          {busy ? 'Check your wallet…' : 'Revoke on Phoenix'}
+        </button>
+      ) : (
+        <button type="button" className="submit cyan" disabled={busy || !d?.account} onClick={() => run(false)}>
+          {busy ? 'Check your wallet…' : 'Delegate trading'}
+        </button>
+      )}
+    </div>
+  );
+}
