@@ -2,7 +2,8 @@
 // so a closing order is never blocked by limits or by the Kill state.
 import type { Config } from '../config.ts';
 
-export type Killed = { reason: string; at: number } | null;
+/** pending: the Kill left positions open and is still being retried. */
+export type Killed = { reason: string; at: number; pending?: boolean } | null;
 export type Settings = { maxOrderUsd: number; maxPositionUsd: number; dailyLossUsd: number; leverage: number; slippageBps: number; killed: Killed };
 
 export const DEFAULTS: Settings = { maxOrderUsd: 250, maxPositionUsd: 1000, dailyLossUsd: 50, leverage: 3, slippageBps: 50, killed: null };

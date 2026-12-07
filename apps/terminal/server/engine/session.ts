@@ -3,7 +3,7 @@
 // stale-data protection, and pushes to the user's open streams.
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.ts';
-import { all, atomically, event, get, run } from '../db.ts';
+import { alert, all, event, get, run } from '../db.ts';
 import { route, type Route, type Side, type Venue } from './router.ts';
 import { midOf, routableBooks, sizeForUsd, STALE_MS } from './markets.ts';
 import { clampSettings, gate, RiskError, type Killed, type Settings } from './risk.ts';
@@ -46,13 +46,18 @@ export type OrderRecord = {
 export class RateLimited extends Error {}
 
 /** Live venue clients come from the live modules; paper mode never calls this. */
-export type LiveFactory = (venue: Venue, user: { id: number; wallet: string }) => Promise<VenueClient | null>;
+export type LiveFactory = (venue: Venue, user: { id: number; wallet: string }, fillsSince: number) => Promise<VenueClient | null>;
 let liveFactory: LiveFactory = async () => null;
 export const setLiveFactory = (f: LiveFactory) => (liveFactory = f);
 
 type Push = (event: string, data: unknown) => void;
 const today = () => new Date().toISOString().slice(0, 10);
 const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+/** An account state older than this is not trusted: nothing opens on it, and the venue shows as not answering. */
+const STALE_ACCOUNT_MS = 30_000;
+// ponytail: live accounts are polled over REST. Pacifica gives an IP without an API key 100 credits a minute, and one
+// user costs about 50 at this pace; move to the venues' account WebSockets before several users trade live.
+const TICK_MS = config.mode === 'live' ? 5_000 : 3_000;
 
 export function createSessions(feeds: MarketFeed[]) {
   const sessions = new Map<number, Session>();
@@ -63,11 +68,12 @@ export function createSessions(feeds: MarketFeed[]) {
     if (!s) {
       s = new Session(user, feed);
       sessions.set(user.id, s);
-      await s.start();
+      s.ready = s.start();
     }
+    await s.ready; // a second request that arrives while the venues are still connecting waits for them too
     return s;
   }
-  return { open, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()], drop: (uid: number) => sessions.get(uid)?.stop() };
+  return { open, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
 }
 
 export class Session {
@@ -80,6 +86,8 @@ export class Session {
   private timer?: NodeJS.Timeout;
   private warnedDay = '';
   private silentSince = new Map<Venue, number>();
+  private connectTriedAt = new Map<Venue, number>();
+  ready: Promise<void> = Promise.resolve();
   private fillListeners = new Set<(orderId: string | null, f: VenueFill) => void>();
   /** Plans hook: stop every running plan (the Kill calls it first). */
   stopPlans: (outcome: 'killed') => void = () => {};
@@ -92,7 +100,7 @@ export class Session {
   // ── lifecycle ──────────────────────────────────────────────────────────────
   async start() {
     for (const v of VENUES) await this.connectVenue(v);
-    this.timer = setInterval(() => void this.tick(), 3_000);
+    this.timer = setInterval(() => void this.tick(), TICK_MS);
     this.timer.unref();
     void this.tick();
   }
@@ -105,6 +113,8 @@ export class Session {
   async connectVenue(v: Venue) {
     this.clients.get(v)?.close();
     this.clients.delete(v);
+    this.connectTriedAt.set(v, Date.now());
+    const was = this.venueState.get(v)!.state;
     let client: VenueClient | null;
     try {
       if (config.mode === 'paper') {
@@ -122,7 +132,10 @@ export class Session {
           () => this.settings().leverage, // free margin at the leverage the user trades at
         );
       } else {
-        client = await liveFactory(v, this.user);
+        // Fills since the last order Flume sent there are read again (the journal drops the ones it has), so a fill
+        // that landed while the server was down still reaches its order and its plan.
+        const last = get<{ t: number | null }>('select max(created_at) t from orders where user_id = ? and venue = ?', this.user.id, v)?.t;
+        client = await liveFactory(v, this.user, last ? Math.max(last - 60_000, Date.now() - 86_400_000) : Date.now());
       }
       if (!client) {
         this.venueState.set(v, { state: 'not_connected', message: null });
@@ -137,6 +150,7 @@ export class Session {
       const revoked = e instanceof VenueError && (e.code === 'revoked' || e.code === 'bad_key');
       if (revoked) run("update venue_keys set status = 'revoked' where user_id = ? and venue = ?", this.user.id, v);
       this.venueState.set(v, { state: revoked ? 'revoked' : 'error', message: (e as Error).message });
+      if (was !== 'error' && was !== 'revoked') alert(this.user.id, 'venue_down', `${NAMES[v]} did not connect: ${(e as Error).message}${revoked ? '' : ' Trying again every 30 s.'}`, { venue: v });
     }
     this.push('venues', this.venuesView());
   }
@@ -183,11 +197,14 @@ export class Session {
     return sum;
   }
   day() {
+    // Each venue is measured against its own first equity of the day (venue_days, kept by the tick). A venue connected
+    // at noon starts from its noon equity, and one that drops out keeps the loss it had: neither moves the total.
     const d = today();
-    const mark = get<{ start_equity: number }>('select start_equity from day_marks where user_id = ? and day = ?', this.user.id, d);
-    const equity = this.equity();
-    const s = this.settings();
-    return { day: d, startEquity: mark?.start_equity ?? equity, equity, lossUsd: Math.max(0, (mark?.start_equity ?? equity) - equity), limitUsd: s.dailyLossUsd };
+    const rows = all<{ start_equity: number; equity: number }>('select start_equity, equity from venue_days where user_id = ? and day = ?', this.user.id, d);
+    const sum = (k: 'start_equity' | 'equity') => rows.reduce((n, r) => n + r[k], 0);
+    const equity = rows.length ? sum('equity') : this.equity();
+    const startEquity = rows.length ? sum('start_equity') : equity;
+    return { day: d, startEquity, equity, lossUsd: Math.max(0, startEquity - equity), limitUsd: this.settings().dailyLossUsd };
   }
   /** Net size each running plan holds per venue and market, from its own fills: who manages which part of a position. */
   private planHoldings() {
@@ -262,10 +279,13 @@ export class Session {
     }
     if (this.clients.size === 0) throw new RiskError('Connect Pacifica and Phoenix on the Venues page first.', 'venue');
 
+    // The Kill closes on the last book it has, however old: waiting for fresh prices would leave the position open,
+    // and the price limit each venue enforces still bounds the fill.
+    const emergency = source === 'kill';
     let r: Route | null = null;
     let price: number;
     if (type === 'market') {
-      const books = routableBooks(this.allFeeds(), o.sym, (v, live) => live && this.clients.has(v) && (venue === 'auto' || v === venue));
+      const books = routableBooks(this.allFeeds(), o.sym, (v, live) => (live || emergency) && this.clients.has(v) && (venue === 'auto' || v === venue));
       if (venue !== 'auto' && !books.find((b) => b.venue === venue)?.tradable) {
         throw new RiskError(`${NAMES[venue]}'s prices are stale; Flume does not trade on old data.`, 'venue');
       }
@@ -283,6 +303,9 @@ export class Session {
     const v = venue as Venue;
     const client = this.clients.get(v)!;
     const st = client.state();
+    if (!o.reduceOnly && (!st || Date.now() - st.at > STALE_ACCOUNT_MS)) {
+      throw new RiskError(`${NAMES[v]} has not reported your account for a while; Flume opens nothing on old balances.`, 'venue');
+    }
     const notionalUsd = size * price;
     const mid = midOf(this.feed(v), o.sym);
 
@@ -298,7 +321,7 @@ export class Session {
       size,
       notionalUsd,
       reduceOnly: !!o.reduceOnly,
-      bookAgeMs: this.bookAge(v, o.sym),
+      bookAgeMs: emergency ? 0 : this.bookAge(v, o.sym),
       settings: { ...settings, leverage },
       lossTodayUsd: this.day().lossUsd,
       grossAfterUsd: grossAfter,
@@ -402,38 +425,47 @@ export class Session {
 
   // ── Kill & Resume (Blueprint §11.4) ────────────────────────────────────────
   private killing = false;
+  private killTriedAt = 0;
+  /** Stop the plans, cancel every order, close every position. Positions that stay open are tried again by the tick. */
   async kill(reason: string) {
     if (this.killing) return { results: [] as { venue: Venue; ok: boolean; error?: string }[] };
     this.killing = true;
     try {
       this.stopPlans('killed');
-      const killed: Killed = { reason, at: Date.now() };
-      this.saveSettings({ killed });
+      const before = this.settings().killed;
+      const killed: NonNullable<Killed> = before ?? { reason, at: Date.now() }; // a retry keeps the first Kill's reason and time
+      if (!before) this.saveSettings({ killed });
       const rounds: Record<Venue, number> = { pacifica: 3, phoenix: 6 };
-      const results = await Promise.all(
+      const out = await Promise.all(
         [...this.clients].map(async ([v, c]) => {
-          try {
-            await c.cancelAll();
-            for (let round = 0; round < rounds[v]; round++) {
-              const open = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
-              if (!open.length) break;
-              for (const p of open) await this.close(p.sym, v, 'kill', 150);
-              await c.refresh();
-            }
-            const left = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
-            if (left.length) throw new Error(`${left.map((p) => p.sym).join(', ')} still open`);
-            return { venue: v, ok: true };
-          } catch (e) {
-            return { venue: v, ok: false, error: (e as Error).message };
+          // The cancels run beside the closes: one that fails or hangs (a Phoenix transaction can take 45 s) must
+          // not keep a position open.
+          const cancel = c.cancelAll().then(() => null, (e: Error) => `orders not cancelled (${e.message})`);
+          for (let round = 0; round < rounds[v]; round++) {
+            const open = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
+            if (!open.length) break;
+            for (const p of open) await this.close(p.sym, v, 'kill', 150);
+            await c.refresh().catch(() => {});
           }
+          const left = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
+          const errors = [left.length ? `${left.map((p) => p.sym).join(', ')} still open` : null, await cancel].filter(Boolean);
+          return { venue: v, ok: !errors.length, left: left.length > 0, ...(errors.length ? { error: errors.join('; ') } : {}) };
         }),
       );
-      event(this.user.id, 'killed', { reason, results });
-      this.push('killed', { reason, at: killed.at, results });
+      const pending = out.some((r) => r.left);
+      const results = out.map(({ left: _, ...r }) => r);
+      this.saveSettings({ killed: { ...killed, pending } });
+      if (!before || !pending) {
+        const failed = results.filter((r) => !r.ok).map((r) => `${NAMES[r.venue]}: ${r.error}`).join('; ');
+        const text = before ? `Kill (${killed.reason}) finished: every position is closed now.` : `Kill (${reason}). ${failed ? `${failed}.${pending ? ' Trying again every 15 s.' : ''}` : 'Orders cancelled, positions closed.'}`;
+        alert(this.user.id, 'killed', text, { reason: killed.reason, results });
+        this.push('killed', { reason: killed.reason, at: killed.at, results });
+      }
       this.push('account', this.account());
       return { results };
     } finally {
       this.killing = false;
+      this.killTriedAt = Date.now();
     }
   }
   resume() {
@@ -443,30 +475,55 @@ export class Session {
     return this.account();
   }
 
-  // ── every 3 s: refresh, daily loss, stale-data Kill, push ────────────────
+  // ── every tick: reconnect, refresh, daily loss, Kill retries, stale-data Kill, push ─────────────────────
   private async tick() {
+    // A venue that failed to connect (its API was down when the session started) is tried again every 30 s.
+    for (const v of VENUES) {
+      if (this.venueState.get(v)!.state === 'error' && !this.clients.has(v) && Date.now() - (this.connectTriedAt.get(v) ?? 0) >= 30_000) await this.connectVenue(v);
+    }
     await Promise.all([...this.clients.values()].map((c) => c.refresh().catch(() => {})));
     if (!this.clients.size) return;
+    const now = Date.now();
     const d = today();
-    run('insert into day_marks (user_id, day, start_equity) values (?, ?, ?) on conflict do nothing', this.user.id, d, this.equity());
+    for (const [v, c] of this.clients) {
+      const st = c.state();
+      if (!st) continue;
+      run(
+        'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
+        this.user.id, d, v, st.equityUsd, st.equityUsd,
+      );
+      // An account the venue has stopped reporting: say so, once, and say when it is back.
+      const vs = this.venueState.get(v)!;
+      const silent = now - st.at > STALE_ACCOUNT_MS;
+      if (silent && vs.state === 'connected') {
+        this.venueState.set(v, { state: 'error', message: `${NAMES[v]} has not answered since ${new Date(st.at).toISOString().slice(11, 19)} UTC; the balances shown are old.` });
+        alert(this.user.id, 'venue_down', `${NAMES[v]} stopped reporting the account; nothing new opens there until it answers.`, { venue: v });
+      } else if (!silent && vs.state === 'error') this.venueState.set(v, { state: 'connected', message: null });
+    }
     const day = this.day();
     const s = this.settings();
+    const exposed = [...this.clients.values()].some((c) => (c.state()?.positions ?? []).some((p) => p.size !== 0));
     if (!s.killed && day.lossUsd >= s.dailyLossUsd) void this.kill('daily_loss');
     else if (day.lossUsd >= 0.7 * s.dailyLossUsd && this.warnedDay !== d) {
       this.warnedDay = d;
       event(this.user.id, 'loss_warning', { lossUsd: day.lossUsd, limitUsd: s.dailyLossUsd });
       this.push('warning', { message: `Today's loss is ${fmt(day.lossUsd)} USD, 70% of your ${fmt(s.dailyLossUsd)} USD limit.` });
     }
+    // A Kill that left positions open is tried again every 15 s until they are closed. For two minutes after any
+    // Kill the same holds, for the order that was already on its way out when the Kill landed.
+    if (s.killed && exposed && (s.killed.pending || now - s.killed.at < 120_000)) {
+      if (!this.killing && now - this.killTriedAt >= 15_000) void this.kill(s.killed.reason);
+    } else if (s.killed?.pending && !this.killing) this.saveSettings({ killed: { ...s.killed, pending: false } });
     // A venue where the user is exposed whose feed stays silent past 15 s + 30 s triggers the Kill.
     for (const [v, c] of this.clients) {
-      const exposed = (c.state()?.positions ?? []).some((p) => p.size !== 0);
-      if (!exposed || this.feed(v).live()) {
+      const open = (c.state()?.positions ?? []).some((p) => p.size !== 0);
+      if (!open || this.feed(v).live()) {
         this.silentSince.delete(v);
         continue;
       }
-      const since = this.silentSince.get(v) ?? Date.now();
+      const since = this.silentSince.get(v) ?? now;
       this.silentSince.set(v, since);
-      if (!s.killed && Date.now() - since > 30_000) void this.kill(`stale_data:${v}`);
+      if (!s.killed && now - since > 30_000) void this.kill(`stale_data:${v}`);
     }
     this.push('account', this.account());
   }
@@ -484,10 +541,8 @@ export class Session {
 
   /** Paper only: both venues back to the starting balance, no positions, no resting orders. */
   async resetPaper() {
-    atomically(() => {
-      run('delete from paper_accounts where user_id = ?', this.user.id);
-      run('delete from day_marks where user_id = ?', this.user.id);
-    });
+    run('delete from paper_accounts where user_id = ?', this.user.id);
+    run('delete from venue_days where user_id = ?', this.user.id);
     for (const v of VENUES) await this.connectVenue(v);
     this.push('account', this.account());
     return this.account();

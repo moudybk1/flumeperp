@@ -25,7 +25,8 @@ create table if not exists routes (id integer primary key, user_id integer, at i
 create index if not exists routes_user on routes(user_id, id desc);
 create table if not exists plans (id integer primary key, user_id integer not null, kind text not null, sym text not null, input text not null, state text not null, status text not null, outcome text, created_at integer not null, ended_at integer);
 create index if not exists plans_user on plans(user_id, status);
-create table if not exists day_marks (user_id integer not null, day text not null, start_equity real not null, primary key (user_id, day));
+create table if not exists venue_days (user_id integer not null, day text not null, venue text not null, start_equity real not null, equity real not null, primary key (user_id, day, venue));
+drop table if exists day_marks;
 create table if not exists paper_accounts (user_id integer not null, venue text not null, json text not null, updated_at integer not null, primary key (user_id, venue));
 create table if not exists events (id integer primary key, user_id integer, kind text not null, detail text not null, at integer not null);
 create index if not exists events_user on events(user_id, id desc);
@@ -42,21 +43,19 @@ export const all = <T = Row>(sql: string, ...args: any[]) => stmt(sql).all(...ar
 export const get = <T = Row>(sql: string, ...args: any[]) => stmt(sql).get(...args) as T | undefined;
 export const run = (sql: string, ...args: any[]) => stmt(sql).run(...args);
 
-/** Run `fn` in one transaction; roll back on error. */
-export function atomically<T>(fn: () => T): T {
-  db.exec('begin');
-  try {
-    const out = fn();
-    db.exec('commit');
-    return out;
-  } catch (e) {
-    db.exec('rollback');
-    throw e;
-  }
-}
-
 export function event(userId: number | null, kind: string, detail: object = {}) {
   run('insert into events (user_id, kind, detail, at) values (?, ?, ?, ?)', userId, kind, JSON.stringify(detail), Date.now());
+}
+
+/** What the operator must hear with no tab open: journaled, logged, and posted to ALERT_WEBHOOK_URL when set. */
+export function alert(userId: number | null, kind: string, text: string, detail: object = {}) {
+  event(userId, kind, { ...detail, text });
+  console.error(`ALERT user ${userId}: ${text}`);
+  if (!config.alertWebhook) return;
+  const body = JSON.stringify({ text: `Flume: ${text}`, content: `Flume: ${text}` }); // text: Slack and most webhooks; content: Discord
+  void fetch(config.alertWebhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(8_000) }).catch((e) =>
+    console.error(`alert webhook: ${(e as Error).message}`),
+  );
 }
 
 export function userByWallet(wallet: string) {

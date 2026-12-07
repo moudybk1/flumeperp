@@ -49,6 +49,10 @@ export const config = {
   masterKey: masterKey(env.FLUME_MASTER_KEY),
   sessionSecret: sessionKey(env.SESSION_SECRET),
   slippageBps: 50,
+  // Operator alerts (a Kill, a close that will not go through, a silent venue): POSTed as { text, content } when set.
+  alertWebhook: env.ALERT_WEBHOOK_URL || null,
+  // A private server: only these wallets may sign in. Empty: anyone with a Solana wallet.
+  allowedWallets: (env.ALLOWED_WALLETS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   // The agent's model: the market read before a session and the governor during it. No key: the rules answer.
   llm: {
     provider: env.LLM_PROVIDER === 'openai-compatible' ? ('openai-compatible' as const) : ('anthropic' as const),

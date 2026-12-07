@@ -9,7 +9,7 @@ const WS = 'wss://perp-api.phoenix.trade/v1/ws';
 
 const levels = (raw: [number, number][] = []): Level[] => raw.map(([price, size]) => ({ price, size }));
 
-type Rules = { takerBps: number; makerBps: number; fundingIntervalHours: number };
+type Rules = { takerBps: number; makerBps: number; fundingIntervalHours: number; lot: number };
 
 export function phoenixFeed(syms: string[]): MarketFeed {
   const books = new Map<string, Book>();
@@ -23,10 +23,10 @@ export function phoenixFeed(syms: string[]): MarketFeed {
   async function loadRules() {
     try {
       const res = await fetch(`${REST}/view/exchange/markets`, { signal: AbortSignal.timeout(10_000) });
-      const markets = (await res.json()) as { symbol: string; takerFee: number; makerFee: number; fundingIntervalSeconds: number }[];
+      const markets = (await res.json()) as { symbol: string; takerFee: number; makerFee: number; fundingIntervalSeconds: number; baseLotsDecimals: number }[];
       for (const m of markets) {
         if (syms.includes(m.symbol)) {
-          rules.set(m.symbol, { takerBps: m.takerFee * 10_000, makerBps: m.makerFee * 10_000, fundingIntervalHours: m.fundingIntervalSeconds / 3600 });
+          rules.set(m.symbol, { takerBps: m.takerFee * 10_000, makerBps: m.makerFee * 10_000, fundingIntervalHours: m.fundingIntervalSeconds / 3600, lot: 10 ** -m.baseLotsDecimals });
         }
       }
     } catch (e) {
@@ -81,6 +81,7 @@ export function phoenixFeed(syms: string[]): MarketFeed {
     book: (s) => books.get(s),
     ticker: (s) => tickers.get(s),
     fees: (s) => rules.get(s),
+    lot: (s) => rules.get(s)?.lot,
 
     // GET /candles/{symbol}: time in ms, numeric OHLCV.
     async candles(sym, interval) {

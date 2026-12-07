@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { config } from './config.ts';
-import { all, db } from './db.ts';
+import { all, db, run } from './db.ts';
 import { AuthError, cookie, guest, identify, nonce, signOut, verifySignIn, type Identity } from './auth.ts';
 import { pacificaFeed } from './venues/pacifica.ts';
 import { phoenixFeed } from './venues/phoenix.ts';
@@ -311,10 +311,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const { s, p } = await sessionFor(id);
 
   if (key === 'POST /api/auth/logout') {
+    // Only the cookie ends. The session and its plans keep running on the server, as they do after the tab closes:
+    // stopping them here would leave open positions with nobody watching their stops.
     signOut(id.uid);
-    sessions.drop(id.uid);
-    plans.get(id.uid)?.stop();
-    plans.delete(id.uid);
     return json(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
   }
   if (key === 'GET /api/me') return json(res, 200, { wallet: id.guest ? null : id.wallet, guest: id.guest, mode: config.mode });
@@ -487,6 +486,12 @@ const server = createServer((req, res) => {
 server.listen(config.port, config.host, () =>
   console.log(`Flume ${config.mode} terminal on ${config.origin} (markets ${MARKETS.join(', ')}; agent model: ${llmReady ? llmModel : 'off, rules answer'})`),
 );
+
+// An order still `sending` was cut off by the last stop. Its fill, if it landed, is read again when the session
+// connects (the fills since the last order are replayed) and marks it filled.
+run("update orders set status = 'rejected', error = 'The server stopped while this order was being sent. Check the venue.' where status = 'sending'");
+// One stray rejection must not take the process, and every plan's stops, down with it.
+process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e));
 
 // Restore: sessions with running plans (and, live, active keys) come back without any user action.
 const restore = all<{ id: number; wallet: string }>(

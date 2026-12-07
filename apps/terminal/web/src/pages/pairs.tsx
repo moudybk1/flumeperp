@@ -7,7 +7,7 @@ import { useApp } from '../store.tsx';
 import { Badge } from '../ui.tsx';
 import { Choice, ChoiceCards, Heading, LeverageField, Line, MarketStep, MoneyField, num, ReadNote, ReviewStep, SettingsStep, usePlanLeverage, useSetupMarket, useStart, Wizard } from './setup.tsx';
 
-const OUTCOME_TONE: Record<string, 'ok' | 'warn' | 'bad' | undefined> = { closed: 'ok', take_profit: 'ok', stop_loss: 'warn', leg_failed: 'bad', close_incomplete: 'bad', killed: 'bad' };
+const OUTCOME_TONE: Record<string, 'ok' | 'warn' | 'bad' | undefined> = { closed: 'ok', take_profit: 'ok', stop_loss: 'warn', leg_failed: 'bad', leg_lost: 'bad', close_incomplete: 'bad', killed: 'bad' };
 const STEPS = ['Market', 'Legs', 'Size and Risk', 'Review'];
 const other = (v: Venue): Venue => (v === 'pacifica' ? 'phoenix' : 'pacifica');
 const apr = (gap: number | null) => (gap === null ? '—' : `${(gap * 24 * 365 * 100).toFixed(2)}%`);
@@ -44,6 +44,8 @@ export function PairSetup() {
   const problems = {
     perLeg: !(perLegN >= 10)
       ? 'At least $10 a leg.'
+      : perLegN / slicesN < 10
+        ? `Each slice is ${fmtUsd(perLegN / slicesN)} a leg, under the venues' $10 minimum order. Use fewer slices or a bigger size.`
       : maxOrder !== null && perLegN / slicesN > maxOrder
         ? `Each slice is ${fmtUsd(perLegN / slicesN)} a leg, above your max order of ${fmtUsd(maxOrder)} on the Risk page. Use more slices.`
         : short(perLegN / leverage, free()), // one leg on each venue: the emptier one decides

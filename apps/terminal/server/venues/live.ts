@@ -53,14 +53,14 @@ export const live = {
   init(f: (v: Venue) => MarketFeed) {
     feedOf = f;
     // Live clients from the sealed keys; a revoked or missing key means not connected.
-    setLiveFactory(async (v, user) => {
+    setLiveFactory(async (v, user, fillsSince) => {
       const r = keyRow(user.id, v);
       if (!r || r.status !== 'active') return null;
       const secret = unseal(r);
       if (v === 'pacifica') {
         const ok = await isBuilderApproved(user.wallet);
         approved.set(user.id, ok);
-        return pacificaLive({ network: config.pacificaNetwork, wallet: user.wallet, agent: keypairFromSeed(secret.subarray(0, 32)), builderCode: ok ? config.pacificaBuilderCode : null });
+        return pacificaLive({ network: config.pacificaNetwork, wallet: user.wallet, agent: keypairFromSeed(secret.subarray(0, 32)), builderCode: ok ? config.pacificaBuilderCode : null, fillsSince });
       }
       return phoenixLive({
         wallet: user.wallet,
@@ -68,6 +68,7 @@ export const live = {
         feePayerSecret: config.phoenixFeePayer ? b58decode(config.phoenixFeePayer) : null,
         mid: (sym) => midOf(feedOf('phoenix'), sym),
         markets: config.markets,
+        fillsSince,
       });
     });
   },

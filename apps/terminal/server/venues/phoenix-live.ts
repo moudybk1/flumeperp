@@ -129,13 +129,14 @@ export type PhoenixOptions = {
   feePayerSecret: Uint8Array | null; // operator pays fees when set
   mid: (sym: string) => number | null;
   markets: string[];
+  fillsSince?: number; // read fills from here (ms); default: now
 };
 
 export function phoenixLive(o: PhoenixOptions): VenueClient {
   const venue: Venue = 'phoenix';
   let last: AccountState | null = null;
   let timer: NodeJS.Timeout | undefined;
-  let since = Date.now();
+  const since = o.fillsSince ?? Date.now();
   const seen = new Set<string>();
   const listeners: ((f: VenueFill) => void)[] = [];
   let keys: { delegate: any; delegateAddr: string; payer: any; payerAddr: string } | null = null;
@@ -217,7 +218,8 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
       const pa = await positionAuthority(o.wallet);
       if (pa !== k.delegateAddr) throw new VenueError('revoked', "Phoenix refused Flume's delegate (the account names another position authority). Delegate trading again on the Venues page.");
       const s = await refresh();
-      timer ??= setInterval(() => void Promise.all([refresh(), pollFills()]).catch(() => {}), 2_500);
+      timer ??= setInterval(() => void pollFills().catch(() => {}), 5_000); // the session refreshes the account on its own tick
+      void pollFills().catch(() => {}); // the fills since the last order, at once
       timer.unref();
       return s;
     },
@@ -275,7 +277,6 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
       listeners.push(cb);
     },
   };
-  void since;
   return client;
 }
 

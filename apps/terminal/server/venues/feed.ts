@@ -24,6 +24,7 @@ export interface MarketFeed {
   book(sym: string): Book | undefined;
   ticker(sym: string): Ticker | undefined;
   fees(sym: string): { takerBps: number; makerBps: number } | undefined;
+  lot(sym: string): number | undefined; // the smallest size step, in base units
   candles(sym: string, interval: Interval): Promise<Candle[]>; // REST, oldest first
   trades(sym: string): Promise<Trade[]>; // REST, newest first
 }

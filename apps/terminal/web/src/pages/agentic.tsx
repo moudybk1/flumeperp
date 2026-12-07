@@ -307,6 +307,7 @@ const OUTCOME: Record<string, [string, 'ok' | 'warn' | 'bad' | undefined]> = {
   stopped: ['stopped', undefined],
   stop_loss: ['loss limit', 'warn'],
   close_incomplete: ['close incomplete', 'bad'],
+  closed_elsewhere: ['closed outside', 'warn'],
   killed: ['killed', 'bad'],
 };
 const ARROW = { bullish: '↑', bearish: '↓', neutral: '→' } as const;

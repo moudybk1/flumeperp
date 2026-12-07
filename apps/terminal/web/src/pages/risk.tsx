@@ -61,7 +61,8 @@ export function RiskPage() {
         <Card className="card-bad" title="Trading is stopped">
           <div className="row between">
             <p>
-              Kill: <b>{killed.reason}</b> since {fmtDateTime(killed.at)}. Closing orders still go out.
+              Kill: <b>{killed.reason}</b> since {fmtDateTime(killed.at)}.{' '}
+              {killed.pending ? <b>Positions are still open: Flume tries to close them again every 15 seconds.</b> : 'Closing orders still go out.'}
             </p>
             <button type="button" className="submit cyan narrow" onClick={resume}>
               Resume trading

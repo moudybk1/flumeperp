@@ -31,6 +31,9 @@ const isAddress = (a: string) => {
 
 export function nonce(address: string, origin = config.origin) {
   if (typeof address !== 'string' || !isAddress(address)) throw new AuthError(400, 'not_solana', 'That is not a Solana address.');
+  if (config.allowedWallets.length && !config.allowedWallets.includes(address)) {
+    throw new AuthError(403, 'not_allowed', 'This server is private, and that wallet is not on its list.');
+  }
   const now = Date.now();
   for (const [k, v] of nonces) if (v.expires < now) nonces.delete(k);
   if (nonces.size >= MAX_PENDING) throw new AuthError(429, 'rate_limited', 'Too many sign-in requests. Wait a minute.');

@@ -88,6 +88,7 @@ export type PacificaOptions = {
   wallet: string; // the account (main wallet)
   agent: Keypair; // signs every order
   builderCode: string | null; // only once the wallet approved it
+  fillsSince?: number; // read fills from here (ms); default: now
 };
 
 /** Sign a test cancel with a random client id: proves Pacifica accepts this agent for this account. */
@@ -105,7 +106,7 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
   const venue: Venue = 'pacifica';
   let last: AccountState | null = null;
   let timer: NodeJS.Timeout | undefined;
-  let since = Date.now(); // fills before the session started are history, not news
+  let since = o.fillsSince ?? Date.now(); // older fills are history, not news
   const seen = new Set<string>();
   const listeners: ((f: VenueFill) => void)[] = [];
   const leverageSet = new Map<string, number>();
@@ -166,7 +167,10 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
     venue,
     async connect() {
       const s = await refresh(); // 404 Account not found → no_account
-      timer ??= setInterval(() => void Promise.all([refresh(), pollFills()]).catch(() => {}), 3_000);
+      // Fills only: the session refreshes the account on its own tick, and asking twice ran past Pacifica's rate limit.
+      // ponytail: reads the first 100 fills per poll, no cursor; follow next_cursor if an account ever fills faster.
+      timer ??= setInterval(() => void pollFills().catch(() => {}), 5_000);
+      void pollFills().catch(() => {}); // the fills since the last order, at once
       timer.unref();
       return s;
     },
@@ -182,7 +186,13 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       const amount = onStep(r.size, info.lot, 'floor');
       if (Number(amount) <= 0) throw new VenueError('rejected', `The size is below Pacifica's lot of ${info.lot} ${r.sym}.`);
       if (!r.reduceOnly && r.leverage && leverageSet.get(r.sym) !== r.leverage) {
-        await post('/account/leverage', 'update_leverage', { symbol: r.sym, leverage: Math.min(r.leverage, info.maxLeverage) });
+        try {
+          await post('/account/leverage', 'update_leverage', { symbol: r.sym, leverage: Math.min(r.leverage, info.maxLeverage) });
+        } catch (e) {
+          // Pacifica only raises leverage while a position is open. The order still goes out at the leverage in
+          // force: the account is cross-margined, so the setting moves the margin held, not the size or the risk.
+          if (!(e instanceof VenueError && e.code === 'rejected')) throw e;
+        }
         leverageSet.set(r.sym, r.leverage);
       }
       const common = { symbol: r.sym, amount, side: r.side === 'buy' ? 'bid' : 'ask', reduce_only: !!r.reduceOnly, client_order_id: r.clientId, ...(o.builderCode ? { builder_code: o.builderCode } : {}) };

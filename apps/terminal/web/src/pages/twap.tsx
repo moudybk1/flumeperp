@@ -9,7 +9,8 @@ import { Choice, ChoiceCards, Heading, hours, LeverageField, Line, MarketStep, M
 const STEPS = ['Market', 'Direction', 'Order', 'Review'];
 const DURATIONS = [5, 15, 30, 60, 120, 240];
 /** About one slice a minute. */
-const autoSlices = (min: number) => Math.min(200, Math.max(2, Math.round(min)));
+/** About one slice a minute, and never a slice under the venues' $10 minimum order. */
+const autoSlices = (min: number, usd: number) => Math.max(1, Math.min(200, Math.max(2, Math.round(min)), Math.floor(usd / 10) || 1));
 const fmtEvery = (sec: number) => (sec >= 60 ? `${+(sec / 60).toFixed(1)} min` : `${Math.round(sec)} s`);
 
 export function TwapSetup() {
@@ -26,7 +27,7 @@ export function TwapSetup() {
 
   const totalN = num(total);
   const durationN = Number(duration);
-  const slicesN = slices.trim() === '' ? autoSlices(durationN) : num(slices);
+  const slicesN = slices.trim() === '' ? autoSlices(durationN, totalN) : num(slices);
   const sliceUsd = totalN / slicesN;
   const maxOrder = account?.settings.maxOrderUsd ?? null;
   const { lev, setLev, free, short } = usePlanLeverage();
@@ -36,6 +37,7 @@ export function TwapSetup() {
     total: !(totalN >= 10) ? 'At least $10.' : short(totalN / lev, freeUsd),
     slices: !(Number.isInteger(slicesN) && slicesN >= 1 && slicesN <= 200)
       ? 'A whole number from 1 to 200.'
+      : sliceUsd < 10 ? `Each slice is ${fmtUsd(sliceUsd)}, under the venues' $10 minimum order. Use fewer slices.`
       : maxOrder !== null && sliceUsd > maxOrder ? `Each slice is ${fmtUsd(sliceUsd)}, above your max order of ${fmtUsd(maxOrder)} on the Risk page. Use more slices.` : null,
   };
   const ok = !problems.total && !problems.slices;
@@ -95,8 +97,8 @@ export function TwapSetup() {
               <MoneyField label="Total (USD)" value={total} onChange={setTotal} base={account?.equityUsd ?? null} shares={[0.1, 0.25, 0.5]} shareLabel="Share of equity" error={problems.total} hint={size ?? undefined} />
               <LeverageField value={lev} onChange={setLev} note={`The whole position needs about ${Number.isFinite(totalN) ? fmtUsd(totalN / lev) : '—'} of margin. This TWAP's slices use ${lev}x; your manual orders keep their own.`} />
               <Choice label="Duration" note="The first slice goes at once, the rest evenly over the duration." options={DURATIONS.map((d) => ({ id: String(d), label: hours(d / 60) }))} value={duration} onChange={setDuration} />
-              <Field label="Slices" error={problems.slices} hint={slices.trim() === '' ? `Auto: about one a minute (${autoSlices(durationN)}).` : undefined}>
-                <input className="input num" inputMode="numeric" placeholder={`Auto (${autoSlices(durationN)})`} value={slices} onChange={(e) => setSlices(e.target.value)} />
+              <Field label="Slices" error={problems.slices} hint={slices.trim() === '' ? `Auto: about one a minute (${autoSlices(durationN, totalN)}).` : undefined}>
+                <input className="input num" inputMode="numeric" placeholder={`Auto (${autoSlices(durationN, totalN)})`} value={slices} onChange={(e) => setSlices(e.target.value)} />
               </Field>
               <Choice label="Venue" className="venue-seg" note="Best price prices every slice on both venues, fees included, and sends it to the cheaper one." options={venueOptions('slice')} value={venue} onChange={setVenue} />
             </>

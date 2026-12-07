@@ -1,6 +1,6 @@
 // Plans (Blueprint §11.5–11.6): TWAP, delta-neutral pairs and agents. Each plan is a row in `plans` whose
 // state is rewritten on every change, so a restart resumes it from the last saved state.
-import { all, event, get, run } from '../db.ts';
+import { alert, all, event, get, run } from '../db.ts';
 import { midOf } from './markets.ts';
 import { RiskError } from './risk.ts';
 import { NAMES, VENUES, type Session } from './session.ts';
@@ -27,6 +27,7 @@ export type PairState = {
   closeReason: string | null;
   closeSentAt: number | null;
   closeTries: number;
+  lostAt?: number | null; // open: since when a venue has shown one leg gone
 };
 // Agent (Agentic Trade, after Monday's): a scalping session on the user's long or short bias. Code reads the trend and
 // picks every entry and exit; the model sums up the charts before it starts and governs the size as it runs.
@@ -75,20 +76,46 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const usd = (n: number) => `${n < 0 ? '−' : '+'}$${Math.abs(n).toFixed(2)}`;
 const fmtPx = (p: number) => p.toLocaleString('en-US', { maximumFractionDigits: p >= 10_000 ? 1 : p >= 10 ? 2 : 4 });
 const push = <T,>(list: T[], x: T) => [...list, x].slice(-10);
+/** Pacifica's minimum order, the larger of the two venues': a slice under it is refused there. */
+export const MIN_SLICE_USD = 10;
+const sliceTooSmall = (usd: number) => new RiskError(`Each slice would be $${usd.toFixed(2)}, under the venues' $${MIN_SLICE_USD} minimum order. Use fewer slices or a bigger size.`, 'slices');
 
 /** Plans for one session: start, cancel, run every second, follow the session's fills. */
 export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
   const uid = s.user.id;
   const busy = new Set<number>();
   const load = (id: number) => get<PlanRow>('select * from plans where id = ? and user_id = ?', id, uid);
+  // A plan that is done stays done: a step that was mid-order when the Kill (or a cancel) ended the plan saves
+  // nothing over it, so the plan cannot come back to life.
   const save = (id: number, state: object, status?: string, outcome?: string | null) => {
-    if (status === 'done') run('update plans set state = ?, status = ?, outcome = ?, ended_at = ? where id = ?', JSON.stringify(state), status, outcome ?? null, Date.now(), id);
-    else if (status) run('update plans set state = ?, status = ? where id = ?', JSON.stringify(state), status, id);
-    else run('update plans set state = ? where id = ?', JSON.stringify(state), id);
-    const r = load(id)!;
-    s.push('plan', view(r));
+    const json = JSON.stringify(state);
+    const changed = (
+      status === 'done' ? run("update plans set state = ?, status = ?, outcome = ?, ended_at = ? where id = ? and status != 'done'", json, status, outcome ?? null, Date.now(), id)
+      : status ? run("update plans set state = ?, status = ? where id = ? and status != 'done'", json, status, id)
+      : run("update plans set state = ? where id = ? and status != 'done'", json, id)
+    ).changes;
+    if (!changed) return;
+    s.push('plan', view(load(id)!));
     if (status === 'done') event(uid, 'plan_ended', { id, outcome });
   };
+  /** Stop pressed while a step was mid-order: that step saves its own state over the request, so it is applied again at the next one. */
+  const stopAsked = new Set<number>();
+
+  /** The venue's own position in `sym`, signed; null while its account state is missing or older than 20 s. */
+  const held = (v: Venue, sym: string) => {
+    const a = s.clients.get(v)?.state();
+    return a && Date.now() - a.at < 20_000 ? (a.positions.find((p) => p.sym === sym)?.size ?? 0) : null;
+  };
+  /** How much of a plan's signed open size the venue still holds to close: all of it while the venue's state is unknown. */
+  const closable = (v: Venue, sym: string, open: number) => {
+    const h = held(v, sym);
+    return h === null ? Math.abs(open) : h * open > 0 ? Math.min(Math.abs(open), Math.abs(h)) : 0;
+  };
+  /** Close orders go out every 10 s, every 30 s after four tries, until the position is gone: a plan never walks away from one. */
+  const closeDue = (st: { closeSentAt: number | null; closeTries: number }, now: number) => st.closeSentAt === null || now - st.closeSentAt >= (st.closeTries < 4 ? 10_000 : 30_000);
+  /** Eight seconds after a close order the venue's own account can be believed over a journal that is missing a fill. */
+  const settled = (st: { closeSentAt: number | null }, now: number) => st.closeSentAt !== null && now - st.closeSentAt >= 8_000;
+  const stuck = (id: number, what: string) => alert(uid, 'close_stuck', `${what} has not closed after four tries. Flume keeps trying every 30 s; check the venues.`, { id });
   const running = () => all<PlanRow>("select * from plans where user_id = ? and status != 'done'", uid);
 
   // A plan's fills are read back from the journal (orders.plan_id), so nothing is lost when a fill
@@ -179,9 +206,17 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
     const input: PairInput = JSON.parse(r.input);
     const st: PairState = JSON.parse(r.state);
     const now = Date.now();
+    if (stopAsked.delete(r.id) && st.phase !== 'closing') {
+      startClose(st, 'closed');
+      st.nextAt = now;
+    }
     if (now < st.nextAt) return;
     recountPair(r.id, st);
     const { long, short } = st.legs;
+    // An order the venue answered late counts as refused, yet it can still fill: what filled was sent.
+    for (const l of [long, short]) l.sent = Math.max(l.sent, l.filled);
+    const open = (l: Leg) => (l.side === 'buy' ? 1 : -1) * (l.filled - l.closed); // signed, as the venue holds it
+    const openUsd = (l: Leg) => Math.abs(open(l)) * (mid(l.venue, input.sym) ?? st.refPrice);
 
     if (st.phase === 'opening') {
       if (st.slicesDone < input.slices) {
@@ -216,23 +251,30 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       const { pnl: p, funding } = pnl(input, st);
       st.pnlUsd = p;
       st.fundingHourlyUsd = funding;
-      if (p <= -input.stopLossUsd) startClose(st, 'stop_loss');
+      // A leg the venue no longer holds (liquidated, or closed by hand) for 15 s: the other is a bare position. Close it.
+      const lost = [long, short].find((l) => openUsd(l) >= 0.5 && closable(l.venue, input.sym, open(l)) === 0);
+      st.lostAt = lost ? (st.lostAt ?? now) : null;
+      if (lost && now - st.lostAt! >= 15_000) {
+        startClose(st, 'leg_lost');
+        alert(uid, 'leg_lost', `Pair ${r.id} (${input.sym}): the ${NAMES[lost.venue]} leg is gone from the venue. Closing the other leg.`, { id: r.id });
+      } else if (p <= -input.stopLossUsd) startClose(st, 'stop_loss');
       else if (input.takeProfitUsd > 0 && p >= input.takeProfitUsd) startClose(st, 'take_profit');
       st.nextAt = now + 5_000;
       return save(r.id, st, (st.phase as PairState['phase']) === 'closing' ? 'closing' : undefined);
     }
 
-    // Closing: reduce-only market orders for what each leg holds, resent every 10 s, at most 4 rounds.
-    const openUsd = (l: Leg) => Math.abs(l.filled - l.closed) * (mid(l.venue, input.sym) ?? st.refPrice);
+    // Closing: reduce-only market orders for what each leg holds, resent until both are flat. A leg is also done
+    // once the venue itself shows it gone (closed by hand, liquidated), whatever the journal still counts.
     const { pnl: p } = pnl(input, st);
     st.pnlUsd = p;
-    if (openUsd(long) < 0.5 && openUsd(short) < 0.5) return save(r.id, st, 'done', st.closeReason ?? 'closed');
-    if (st.closeSentAt === null || now - st.closeSentAt >= 10_000) {
-      if (st.closeTries >= 4) return save(r.id, st, 'done', 'close_incomplete');
+    const left = (l: Leg) => openUsd(l) >= 0.5 && !(settled(st, now) && closable(l.venue, input.sym, open(l)) === 0);
+    if (!left(long) && !left(short)) return save(r.id, st, 'done', st.closeReason ?? 'closed');
+    if (closeDue(st, now)) {
+      if (st.closeTries === 4) stuck(r.id, `Pair ${r.id} (${input.sym})`);
       st.closeTries++;
       st.closeSentAt = now;
       await Promise.all(
-        (['long', 'short'] as const).filter((k) => openUsd(st.legs[k]) >= 0.5).map((k) => sendLeg(r, st, k, st.legs[k].filled - st.legs[k].closed, true, 150)),
+        (['long', 'short'] as const).filter((k) => left(st.legs[k])).map((k) => sendLeg(r, st, k, closable(st.legs[k].venue, input.sym, open(st.legs[k])) || Math.abs(open(st.legs[k])), true, 150)),
       );
     }
     st.nextAt = now + 1000;
@@ -265,6 +307,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
     const input: AgentInput = JSON.parse(r.input);
     const st: AgentState = JSON.parse(r.state);
     const now = Date.now();
+    if (stopAsked.delete(r.id) && st.ending !== 'stopped') Object.assign(st, { ending: 'stopped', nextAt: now, log: [...st.log, { at: now, text: 'Stopped by you.' }].slice(-40) });
     if (now < st.nextAt) return;
     st.nextAt = now + 1_000;
     const status = () => (st.phase === 'holding' ? 'open' : st.phase === 'closing' ? 'closing' : 'running');
@@ -323,14 +366,20 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
         Object.assign(st, { phase: 'closing', closeSentAt: null, closeTries: 0 });
         sc.exitBy = exit[0];
       }
-      if (st.closeSentAt === null || now - st.closeSentAt >= 10_000) {
-        if (st.closeTries >= 4) return save(r.id, st, 'done', 'close_incomplete');
+      // The venues show nothing left of it although the journal still does (closed by hand, liquidated): the plan's
+      // own count is off for good, so the session ends here instead of chasing a position that is not there.
+      if (settled(st, now) && VENUES.every((v) => Math.abs(net[v]) * m < 0.5 || closable(v, input.sym, net[v]) === 0)) {
+        say('The position is no longer on the venue (closed outside this session). The session ends here.');
+        return save(r.id, st, 'done', st.ending ?? 'closed_elsewhere');
+      }
+      if (closeDue(st, now)) {
+        if (st.closeTries === 4) stuck(r.id, `Agent ${r.id} (${input.sym})`);
         st.closeTries++;
         st.closeSentAt = now;
         await Promise.all(
           VENUES.filter((v) => Math.abs(net[v]) * m >= 0.5).map(async (v) => {
             try {
-              const o = await s.order({ sym: input.sym, side: net[v] > 0 ? 'sell' : 'buy', size: Math.abs(net[v]), venue: v, reduceOnly: true, slippageBps: 150 }, 'agent', r.id);
+              const o = await s.order({ sym: input.sym, side: net[v] > 0 ? 'sell' : 'buy', size: closable(v, input.sym, net[v]) || Math.abs(net[v]), venue: v, reduceOnly: true, slippageBps: 150 }, 'agent', r.id);
               if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
             } catch (e) {
               say(`Close on ${NAMES[v]} failed: ${errText(e)}`);
@@ -507,6 +556,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
 
     startTwap(input: TwapInput) {
       if (s.settings().killed) throw new RiskError('Trading is stopped (Kill). Resume it on the Risk page first.');
+      if (input.notionalUsd / input.slices < MIN_SLICE_USD) throw sliceTooSmall(input.notionalUsd / input.slices);
       const everyMs = input.slices > 1 ? (input.durationMin * 60_000) / (input.slices - 1) : 0;
       const state: TwapState = { slicesDone: 0, sentUsd: 0, filled: 0, cost: 0, errors: [], everyMs, nextAt: Date.now(), failures: 0 };
       return insert('twap', input.sym, input, state);
@@ -519,11 +569,16 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       }
       const ref = refMid(input.sym);
       if (!ref) throw new RiskError("Waiting for the venues' market data…");
+      // Both legs trade the same size, so every slice is a whole number of the coarser venue's lots.
+      const lot = Math.max(feed(input.longVenue).lot(input.sym) ?? NaN, feed(input.shortVenue).lot(input.sym) ?? NaN);
+      if (!(lot > 0)) throw new RiskError("Waiting for the venues' market data…");
+      const slice = Math.floor(input.notionalUsd / ref / input.slices / lot + 1e-9) * lot;
+      if (slice * ref < MIN_SLICE_USD) throw sliceTooSmall(slice * ref);
       const leg = (venue: Venue, side: Side): Leg => ({ venue, side, sent: 0, filled: 0, closed: 0, cost: 0, fees: 0, failures: 0 });
       const state: PairState = {
         phase: 'opening',
         slicesDone: 0,
-        targetSize: input.notionalUsd / ref,
+        targetSize: slice * input.slices,
         refPrice: ref,
         legs: { long: leg(input.longVenue, 'buy'), short: leg(input.shortVenue, 'sell') },
         pnlUsd: 0,
@@ -581,6 +636,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       if (!r) return null;
       if (r.status === 'done') return view(r);
       const st = JSON.parse(r.state);
+      if (busy.has(id) && r.kind !== 'twap') stopAsked.add(id);
       if (r.kind === 'twap') save(id, st, 'done', 'cancelled');
       else if (r.kind === 'agent') {
         // Stop: no new scalp, and the open one is closed now.
