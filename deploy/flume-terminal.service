@@ -7,6 +7,10 @@ Wants=network-online.target
 User=flume
 WorkingDirectory=/srv/flume/apps/terminal
 Environment=NODE_ENV=production
+# These win over .env. Loopback only: Caddy is the way in, on the port its Caddyfile names.
+Environment=HOST=127.0.0.1
+Environment=PORT=8788
+Environment=PUBLIC_ORIGIN=https://app.eflume.xyz
 # The database lives outside the checkout; systemd creates it, owned by flume, 0700.
 Environment=DATA_DIR=/var/lib/flume
 StateDirectory=flume

@@ -1,11 +1,16 @@
 # Caddy in front of both apps: it gets and renews the TLS certificates itself.
-# Replace example.com with your domain; both names need a DNS record to this server first.
+# eflume.xyz and app.eflume.xyz need A records to this server first; www is a CNAME of the root.
+# Where Caddy already serves other sites, this file goes in /etc/caddy/conf.d/flume.caddy.
 
-example.com {
+eflume.xyz {
 	reverse_proxy 127.0.0.1:3000
 }
 
-app.example.com {
+www.eflume.xyz {
+	redir https://eflume.xyz{uri} permanent
+}
+
+app.eflume.xyz {
 	# The web bundle is ~1.5 MB of JavaScript. Only these types are compressed, so the live
 	# stream (text/event-stream) is never held back by the encoder.
 	encode {
@@ -16,5 +21,6 @@ app.example.com {
 			header Content-Type application/json*
 		}
 	}
-	reverse_proxy 127.0.0.1:8787
+	# The port set in flume-terminal.service (8787 is taken on the production server).
+	reverse_proxy 127.0.0.1:8788
 }

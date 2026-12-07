@@ -1,17 +1,19 @@
 # Deploying to one VPS
 
 Both apps on one Debian 12 or Ubuntu 24.04 server. Caddy terminates TLS and proxies to the website
-(Next.js on `127.0.0.1:3000`) and the terminal (`127.0.0.1:8787`); neither is reachable any other way.
-The terminal keeps its database in `/var/lib/flume`, outside the checkout.
+(Next.js on `127.0.0.1:3000`, `eflume.xyz`) and the terminal (`127.0.0.1:8788`, `app.eflume.xyz`);
+neither is reachable any other way. The terminal keeps its database in `/var/lib/flume`, outside the checkout.
 
-Below, `example.com` stands for your domain. Pick the server's region for latency to Pacifica's API and
-your Solana RPC, and check the venues accept traffic from that country.
+The files are set for eflume.xyz. Another domain goes in the Caddyfile, `PUBLIC_ORIGIN` in
+`flume-terminal.service`, and `LINKS.app` and `SITE_URL` in `apps/website/lib/site.ts`.
 
 ## Once
 
-1. DNS: `A` (and `AAAA`) records for `example.com` and `app.example.com` pointing at the server.
+1. DNS: `A` records for `@` and `app` pointing at the server, `www` a `CNAME` of `eflume.xyz`. No `AAAA`
+   record unless it points at this server too: Let's Encrypt checks it first.
 
-2. Packages, firewall, SSH with keys only (`PasswordAuthentication no` in `/etc/ssh/sshd_config`):
+2. Packages, firewall, SSH with keys only (`PasswordAuthentication no` in `/etc/ssh/sshd_config`).
+   Skip what the server already has; Node must be 22.18 or later:
 
    ```bash
    curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
@@ -34,27 +36,23 @@ your Solana RPC, and check the venues accept traffic from that country.
    sudo -u flume cp .env.example .env && sudo chmod 600 .env && sudo -u flume -H nano .env
    ```
 
-   Set at least `PUBLIC_ORIGIN=https://app.example.com`, `FLUME_MASTER_KEY` (`openssl rand -base64 32`) and
-   `SESSION_SECRET` (`openssl rand -base64 48`); leave `HOST` and `DATA_DIR` alone (the unit sets `DATA_DIR`).
-   Keep a copy of `FLUME_MASTER_KEY` in a password manager: without it a live database, backups included,
-   cannot open the agent keys it holds.
+   Set `FLUME_MASTER_KEY` (`openssl rand -base64 32`), `SESSION_SECRET` (`openssl rand -base64 48`), and
+   your RPC and model keys. `HOST`, `PORT`, `PUBLIC_ORIGIN` and `DATA_DIR` come from the unit, whatever
+   `.env` says. Keep a copy of `FLUME_MASTER_KEY` in a password manager: without it a live database,
+   backups included, cannot open the agent keys it holds. The website needs no settings.
 
-   The website reads `NEXT_PUBLIC_SITE_URL` at build time:
-
-   ```bash
-   echo 'NEXT_PUBLIC_SITE_URL=https://example.com' | sudo -u flume tee /srv/flume/apps/website/.env.production
-   ```
-
-   and its "open the app" link is `LINKS.app` in `apps/website/lib/site.ts`: set it to `https://app.example.com`.
-
-5. Build (the commands under [Every deploy](#every-deploy), without the restart), then start everything:
+5. Build (the commands under [Every deploy](#every-deploy), without the restart), then start everything.
+   Ports 3000 and 8788 must be free (`sudo ss -ltnp`).
 
    ```bash
    sudo cp /srv/flume/deploy/*.service /etc/systemd/system/
    sudo systemctl daemon-reload && sudo systemctl enable --now flume-terminal flume-website
-   sudo cp /srv/flume/deploy/Caddyfile /etc/caddy/Caddyfile   # then put your domain in it
-   sudo systemctl reload caddy
+   sudo cp /srv/flume/deploy/Caddyfile /etc/caddy/conf.d/flume.caddy
+   sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
    ```
+
+   That is for a server whose Caddyfile has `import /etc/caddy/conf.d/*.caddy`, as the production one
+   does, so its other sites are left alone. On a fresh server, copy ours to `/etc/caddy/Caddyfile` instead.
 
 6. Backups, hourly:
 
