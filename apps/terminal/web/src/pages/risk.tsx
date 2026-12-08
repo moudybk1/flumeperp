@@ -25,7 +25,8 @@ export function RiskPage() {
     setBusy(true);
     setError(null);
     try {
-      const saved = await api<Account['settings']>('/settings', Object.fromEntries(Object.entries(form).map(([k, v]) => [k, Number(v)])));
+      // As typed: the server checks them, so a blank field is refused instead of sent as 0.
+      const saved = await api<Account['settings']>('/settings', Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()])));
       setForm({ maxOrderUsd: String(saved.maxOrderUsd), maxPositionUsd: String(saved.maxPositionUsd), dailyLossUsd: String(saved.dailyLossUsd), leverage: String(saved.leverage), slippageBps: String(saved.slippageBps) });
       toast('Limits saved.');
     } catch (e) {
