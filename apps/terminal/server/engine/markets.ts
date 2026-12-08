@@ -27,6 +27,7 @@ export function venueView(f: MarketFeed, sym: string, depth = 0) {
     fundingHourly: t?.fundingHourly ?? null,
     makerFeeBps: fees?.makerBps ?? null,
     takerFeeBps: fees?.takerBps ?? null,
+    tick: f.tick?.(sym) ?? null, // limit prices round to it (Pacifica)
     ageMs,
     bids: depth && b ? b.bids.slice(0, depth) : [],
     asks: depth && b ? b.asks.slice(0, depth) : [],

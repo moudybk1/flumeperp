@@ -6,7 +6,7 @@ import { useApp } from '../store.tsx';
 import { Seg, Tabs, VenueDot } from '../ui.tsx';
 
 export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: string; side: Side; onSide: (s: Side) => void; className: string; hidden?: boolean }) {
-  const { markets, account, config, toast, refresh, go } = useApp();
+  const { markets, account, config, me, toast, refresh, go } = useApp();
   const [type, setType] = useState<'market' | 'limit'>('market');
   const [venue, setVenue] = useState<Venue | 'auto'>('auto');
   const [unit, setUnit] = useState<'usd' | 'coin'>('usd');
@@ -47,9 +47,10 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   useEffect(() => {
     if (lev === null) return;
     if (lev === saved) return setLev(null);
-    const t = setTimeout(() => api('/settings', { leverage: lev }).catch((e: Error) => (toast(e.message, 'bad'), setLev(null))), 350);
+    // The answer reloads the account: a server with no venue connected pushes no account, and "Saving…" would stay.
+    const t = setTimeout(() => api('/settings', { leverage: lev }).then(refresh, (e: Error) => (toast(e.message, 'bad'), setLev(null))), 350);
     return () => clearTimeout(t);
-  }, [lev, saved, toast]);
+  }, [lev, saved, toast, refresh]);
   // The % slider stops where the gate would: free margin at this leverage, the max per order (less the slippage, since
   // an order is valued at its average price), and the room under the max position, gross across both venues. An order
   // against the target venue's leg closes that leg first.
@@ -94,7 +95,9 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
       toast(
         o.status === 'resting'
           ? `Limit ${side} ${fmtSize(o.size)} ${sym} at ${fmtPrice(o.price)} rests on ${where}.`
-          : `${side === 'buy' ? 'Buy' : 'Sell'} ${fmtUsd(o.size * (o.route?.quotes.find((x) => x.venue === o.venue)?.avgPrice ?? ref ?? 0))} sent to ${where}${saved}.`,
+          : o.fill
+            ? `${side === 'buy' ? 'Bought' : 'Sold'} ${fmtSize(o.fill.size)} ${sym} at ${fmtPrice(o.fill.price)} (${fmtUsd(o.fill.size * o.fill.price)}) on ${where}${saved}.`
+            : `${side === 'buy' ? 'Buy' : 'Sell'} ${fmtUsd(o.size * (o.route?.quotes.find((x) => x.venue === o.venue)?.avgPrice ?? ref ?? 0))} sent to ${where}${saved}.`,
       );
       refresh();
     } catch (e) {
@@ -115,6 +118,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   const fee = type === 'limit' ? usd * 1.5e-4 : q?.avgPrice ? q.fillable * q.avgPrice * (q.takerFeeBps / 10_000) : null;
   const day = account?.day;
   const lossPct = day && day.limitUsd ? Math.min(100, (day.lossUsd / day.limitUsd) * 100) : 0;
+  const signedOut = config?.mode === 'live' && me !== null && !me.wallet; // live has no guests: nothing works before sign-in
   const notConnected = config?.mode === 'live' && connected.length === 0;
 
   return (
@@ -137,7 +141,9 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
             </button>
           </p>
         )}
-        {notConnected && (
+        {signedOut ? (
+          <p className="notice">Sign in with your wallet first (top right), then connect Pacifica and Phoenix on the Venues page.</p>
+        ) : notConnected && (
           <p className="notice">
             Connect Pacifica and Phoenix on the{' '}
             <button type="button" className="link-btn" onClick={() => go('/venues')}>
@@ -216,7 +222,15 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
             <div className="size-box" data-invalid={error?.field === 'price' || priceBad}>
               <label htmlFor="price">Price</label>
               <input id="price" inputMode="decimal" autoComplete="off" placeholder={fmtPrice(pacMid)} value={price} onChange={(e) => setPrice(e.target.value)} aria-invalid={priceBad} aria-describedby={priceBad ? 'price-error' : undefined} />
-              <button type="button" className="unit-btn" onClick={() => setPrice(pacMid ? String(+pacMid.toFixed(4)) : '')} title="Use Pacifica's mid">
+              <button
+                type="button"
+                className="unit-btn"
+                onClick={() => {
+                  const tick = markets?.find((m) => m.sym === sym)?.venues.find((v) => v.venue === 'pacifica')?.tick;
+                  setPrice(!pacMid ? '' : String(tick ? +(Math.round(pacMid / tick) * tick).toFixed(10) : +pacMid.toFixed(4))); // on Pacifica's tick
+                }}
+                title="Use Pacifica's mid"
+              >
                 Mid
               </button>
             </div>
@@ -259,7 +273,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
           </label>
         </div>
 
-        <button type="button" className={`submit ${side}`} disabled={busy || !valid || (type === 'limit' && !(limitPx > 0)) || (!!killed && !reduceOnly)} onClick={send}>
+        <button type="button" className={`submit ${side}`} disabled={busy || !valid || (type === 'limit' && !(limitPx > 0)) || signedOut || (!!killed && !reduceOnly)} onClick={send}>
           {busy ? 'Sending…' : `${type === 'limit' ? 'Place limit ' : ''}${side === 'buy' ? 'Buy' : 'Sell'} ${sym}`}
         </button>
         {error && (
@@ -372,6 +386,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
                 type="button"
                 className="link-btn"
                 onClick={() =>
+                  confirm(`Reset paper balances? Your paper positions and orders are dropped and each venue goes back to ${fmtUsd(config.paperBalanceUsd)}.`) &&
                   api('/paper/reset', {}).then(
                     () => (toast(`Paper balances reset to ${fmtUsd(config.paperBalanceUsd)} on each venue.`), refresh()),
                     (e: Error) => toast(e.message, 'bad'),

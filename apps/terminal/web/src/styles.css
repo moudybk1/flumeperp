@@ -374,7 +374,8 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 /* Segmented controls */
 .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-md); background: var(--ground); border: 1px solid var(--line); }
 .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--flume-text-muted); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color 150ms, background 150ms; }
-.seg button:hover { color: var(--flume-text); }
+.seg button:hover:not(:disabled) { color: var(--flume-text); }
+.seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 .seg button[aria-pressed='true'] { background: var(--raised); color: var(--flume-text); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .seg.full { display: flex; }
 .seg.full button { flex: 1; }
@@ -690,18 +691,27 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 .area-bottom { grid-area: bottom; }
 
 /* Market header: picker well, venue switch, mark price, then stats split by hairlines */
-.marketbar { position: relative; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 0 16px 0 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; }
+.marketbar { position: relative; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 0 16px 0 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; container-type: inline-size; }
 .picker { display: inline-flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px 0 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--ground); cursor: pointer; flex: none; transition: background 150ms, border-color 150ms; }
 .picker:hover, .picker[aria-expanded='true'] { background: var(--raised); border-color: var(--line-strong); }
 .picker b { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 .token { display: block; flex: none; border-radius: 50%; }
 .mkt { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
 .lastpx { font-size: 22px; font-weight: 600; flex: none; min-width: 84px; padding-left: 4px; }
-.stats { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.stats { display: flex; min-width: 0; }
 .stat { display: grid; gap: 2px; padding: 0 20px; border-left: 1px solid var(--line); white-space: nowrap; cursor: default; }
+/* Desktop: the stats that do not fit the bar drop out, least needed first (BTC's widths, with room to spare):
+   Oracle (1), Open interest (4), 24h volume (3), 24h change (2). Funding and its countdown always stay. */
+@media (min-width: 1024px) {
+  @container (max-width: 1180px) { .stat:nth-child(1) { display: none; } }
+  @container (max-width: 1070px) { .stat:nth-child(4) { display: none; } }
+  @container (max-width: 955px) { .stat:nth-child(3) { display: none; } }
+  @container (max-width: 845px) { .stat:nth-child(2) { display: none; } }
+}
 .stat > span:first-child { color: var(--flume-text-muted); font-size: 12px; }
 .stat > span:last-child { font-size: 13px; font-weight: 500; }
 .picker-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: min(780px, calc(100vw - 16px)); max-height: 70vh; overflow: auto; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--raised); box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55); }
+.marketbar:has(.picker-pop) { z-index: 16; } /* open: above the sticky mobile tabs (15), under the top bar (19, 20) */
 .picker-pop .tbl th { background: var(--raised); }
 .picker-pop .tbl td { height: 38px; }
 .picker-pop .tbl tbody tr[aria-selected] { cursor: pointer; }
@@ -815,10 +825,10 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 }
 @media (max-width: 1023px) {
   .app-terminal { height: auto; }
-  .topbar { position: sticky; top: 0; z-index: 20; gap: 10px; padding: 0 12px; }
+  /* The route tabs are fixed under the bar: the bar's margin keeps whatever comes next (the Kill banner, the page) below them. */
+  .topbar { position: sticky; top: 0; z-index: 20; gap: 10px; padding: 0 12px; margin-bottom: 44px; }
   .topbar-logo { padding-right: 0; border-right: 0; }
   .topnav { order: 3; position: fixed; left: 0; right: 0; top: var(--header-h); z-index: 19; height: 44px; padding: 0 4px; background: var(--card); border-bottom: 1px solid var(--line); }
-  .main { padding-top: 44px; }
   .topbar-stat, .topbar-sep { display: none; }
   .topbar-right { gap: 8px; margin-left: auto; }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
@@ -827,8 +837,8 @@ h1, h2, h3, p, ol, ul { margin: 0; }
   .workspace { display: flex; flex-direction: column; padding: 8px; gap: 8px; }
   .workspace > .panel[data-hidden='true'] { display: none; }
   .marketbar { flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; }
-  .stats { flex-basis: 100%; }
-  .stat:first-child { padding-left: 0; border-left: 0; }
+  .stats { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 12px; }
+  .stat { padding: 0; border-left: 0; }
   .mtabs { display: flex; position: sticky; top: calc(var(--header-h) + 44px); z-index: 15; height: 44px; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); }
   .mtabs .ptab { flex: 1; justify-content: center; font-size: 14px; }
   .area-chart { height: 62vh; min-height: 380px; }

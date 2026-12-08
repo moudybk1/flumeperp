@@ -87,8 +87,9 @@ export const fmtBps = (n: number | null | undefined, d = 1) => (n == null ? '—
 export const fmtPct = (n: number | null | undefined, d = 2) => (n == null ? '—' : `${n >= 0 ? '+' : '-'}${Math.abs(n).toFixed(d)}%`);
 /** Funding per hour as a signed percent, e.g. +0.0013%. */
 export const fmtFunding = (f: number | null | undefined) => (f == null ? '—' : `${f >= 0 ? '+' : '-'}${Math.abs(f * 100).toFixed(4)}%`);
-export const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour12: false });
+// Times are UTC everywhere, as the chart and the day's loss count them; the labels around them say so.
+export const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour12: false, timeZone: 'UTC' });
 export const fmtDateTime = (ms: number) =>
-  new Date(ms).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  new Date(ms).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'UTC' });
 export const shortAddr = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 export const midOfSym = (markets: MarketView[] | null, sym: string) => markets?.find((m) => m.sym === sym)?.venues.find((v) => v.mid !== null)?.mid ?? null;

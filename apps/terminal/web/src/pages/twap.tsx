@@ -63,7 +63,7 @@ export function TwapSetup() {
       {current === 0 && (
         <MarketStep
           s={s}
-          intro="Pick a market. Flume reads its D1, H4 and H1 trends and the AI sums them up, then you set up the TWAP."
+          intro={`Pick a market. Flume reads its D1, H4 and H1 trends and ${s.read?.source === 'model' ? 'the AI sums' : 'its rules sum'} them up, then you set up the TWAP.`}
           meaning={(r) => (r.market === 'mixed' ? 'For a TWAP: no clear trend on D1 and H4 to lean on either way.' : `For a TWAP: a ${r.market === 'bullish' ? 'buy' : 'sell'} goes with D1 and H4; the other side goes against them.`)}
           next={() => setStep(1)}
         />
@@ -151,7 +151,7 @@ export function TwapSetup() {
   );
 }
 
-export function TwapCard({ p, onCancel }: { p: PlanView; onCancel: () => void }) {
+export function TwapCard({ p, busy, onCancel }: { p: PlanView; busy: boolean; onCancel: () => void }) {
   const st = p.state;
   const progress = (st.slicesDone / p.input.slices) * 100;
   const done = p.status === 'done';
@@ -162,7 +162,7 @@ export function TwapCard({ p, onCancel }: { p: PlanView; onCancel: () => void })
           #{p.id} · {p.input.side === 'buy' ? 'Buy' : 'Sell'} {fmtUsd(p.input.notionalUsd)} {p.sym}-PERP
         </b>
         <Badge tone={done ? (p.outcome === 'completed' ? 'ok' : p.outcome === 'cancelled' ? undefined : 'bad') : 'cyan'}>{done ? p.outcome : 'running'}</Badge>
-        <span className="muted">{fmtDateTime(p.createdAt)}</span>
+        <span className="muted">{fmtDateTime(p.createdAt)} UTC</span>
       </header>
       <div className="meter big" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
         <i style={{ width: `${progress}%` }} />
@@ -205,7 +205,7 @@ export function TwapCard({ p, onCancel }: { p: PlanView; onCancel: () => void })
         </ul>
       )}
       {!done && (
-        <button type="button" className="mini-btn" onClick={onCancel}>
+        <button type="button" className="mini-btn" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
       )}

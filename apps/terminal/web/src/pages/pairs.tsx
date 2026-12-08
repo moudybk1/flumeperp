@@ -72,7 +72,7 @@ export function PairSetup() {
       {current === 0 && (
         <MarketStep
           s={s}
-          intro="Pick a market. A pair earns the funding gap between the venues, so its funding matters most; the AI read shows what the price is doing meanwhile."
+          intro="Pick a market. A pair earns the funding gap between the venues, so its funding matters most; the market read shows what the price is doing meanwhile."
           meaning={() => 'For a pair: both sides are held, so the trend matters less than the funding gap below.'}
           next={() => setStep(1)}
         >
@@ -207,7 +207,7 @@ export function PairSetup() {
   );
 }
 
-export function PairCard({ p, onClose }: { p: PlanView; onClose: () => void }) {
+export function PairCard({ p, busy, onClose }: { p: PlanView; busy: boolean; onClose: () => void }) {
   const st = p.state;
   const legs = [st.legs.long, st.legs.short] as { venue: Venue; side: string; sent: number; filled: number; closed: number; cost: number; fees: number }[];
   const net = (st.legs.long.filled - st.legs.long.closed) - (st.legs.short.filled - st.legs.short.closed);
@@ -221,7 +221,7 @@ export function PairCard({ p, onClose }: { p: PlanView; onClose: () => void }) {
           #{p.id} · {p.sym}-PERP
         </b>
         <Badge tone={done ? OUTCOME_TONE[p.outcome ?? ''] : p.status === 'open' ? 'ok' : 'cyan'}>{done ? p.outcome?.replace('_', ' ') : st.phase}</Badge>
-        <span className="muted">{fmtDateTime(p.createdAt)}</span>
+        <span className="muted">{fmtDateTime(p.createdAt)} UTC</span>
       </header>
       <table className="tbl">
         <thead>
@@ -283,7 +283,7 @@ export function PairCard({ p, onClose }: { p: PlanView; onClose: () => void }) {
         </ul>
       )}
       {!done && st.phase !== 'closing' && (
-        <button type="button" className="mini-btn" onClick={onClose}>
+        <button type="button" className="mini-btn" disabled={busy} onClick={onClose}>
           Close both legs
         </button>
       )}

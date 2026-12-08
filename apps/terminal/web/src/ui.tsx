@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
 import { VENUE_NAMES, VENUE_SHORT, type Venue } from './api.ts';
 
 export const Chevron = () => (
@@ -124,7 +124,7 @@ export function Seg<T extends string>({
   label,
   className = '',
 }: {
-  options: { id: T; label: ReactNode }[];
+  options: { id: T; label: ReactNode; disabled?: boolean }[];
   value: T;
   onChange: (id: T) => void;
   label: string;
@@ -133,7 +133,7 @@ export function Seg<T extends string>({
   return (
     <div className={`seg ${className}`} role="group" aria-label={label}>
       {options.map((o) => (
-        <button key={o.id} type="button" aria-pressed={o.id === value} onClick={() => onChange(o.id)}>
+        <button key={o.id} type="button" aria-pressed={o.id === value} disabled={o.disabled} onClick={() => onChange(o.id)}>
           {o.label}
         </button>
       ))}
@@ -161,7 +161,7 @@ export const MarketSeg = ({ syms, value, onChange }: { syms: string[]; value: st
 );
 
 /** The venue as a small mark: filled dot = Pacifica, ring = Phoenix. */
-export const VenueDot = ({ venue }: { venue: Venue }) => <i className={`vdot ${venue}`} title={VENUE_NAMES[venue]} aria-label={VENUE_NAMES[venue]} />;
+export const VenueDot = ({ venue }: { venue: Venue }) => <i className={`vdot ${venue}`} role="img" title={VENUE_NAMES[venue]} aria-label={VENUE_NAMES[venue]} />;
 
 /** A titled card; `aside` sits right of the title. */
 export function Card({ title, aside, children, className = '' }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
@@ -194,6 +194,29 @@ export const Badge = ({ tone, children }: { tone?: 'ok' | 'warn' | 'bad' | 'cyan
     {children}
   </span>
 );
+
+/** A page that throws while rendering shows this instead of a blank app; the server keeps every order and plan. */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="page">
+        <div className="empty-state" role="alert">
+          <b>This page stopped working.</b>
+          <span>Your orders, positions and plans are on the server and keep running.</span>
+          <span className="num">{this.state.error.message}</span>
+          <button type="button" className="mini-btn" onClick={() => location.reload()}>
+            Reload the page
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (

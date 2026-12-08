@@ -17,10 +17,13 @@ export function ActivityPanel({ className }: { className: string }) {
   const syms = [...new Set(legs.map((l) => l.sym))];
   const orders = account?.venues.flatMap((v) => v.orders.map((o) => ({ ...o, venue: v.venue }))) ?? [];
   const running = plans.filter((p) => p.status !== 'done');
+  // Requests in flight (Close all sends one per market): the Close and Cancel buttons wait for them, so a double click sends one.
+  const [busy, setBusy] = useState(0);
 
   async function close(sym: string, venue?: Venue, managedBy?: string) {
     // A plan that still holds this position would find it gone mid-run: say so before closing it by hand.
     if (managedBy && !confirm(`${managedBy} manages this position. Close it anyway? The plan will see it closed.`)) return;
+    setBusy((n) => n + 1);
     try {
       const out = await api<OrderRecord[]>('/positions/close', { sym, venue });
       const bad = out.find((o) => o.status === 'rejected');
@@ -28,6 +31,8 @@ export function ActivityPanel({ className }: { className: string }) {
       else toast(venue ? `Closing on ${VENUE_NAMES[venue]}.` : 'Closing on every venue.');
     } catch (e) {
       toast((e as Error).message, 'bad');
+    } finally {
+      setBusy((n) => n - 1);
     }
     refresh();
   }
@@ -53,7 +58,7 @@ export function ActivityPanel({ className }: { className: string }) {
         onChange={setTab}
         tools={
           tab === 'positions' && syms.length > 0 ? (
-            <button type="button" className="mini-btn" onClick={closeAll}>
+            <button type="button" className="mini-btn" disabled={busy > 0} onClick={closeAll}>
               Close all
             </button>
           ) : tab === 'routes' || tab === 'fills' ? (
@@ -92,7 +97,7 @@ export function ActivityPanel({ className }: { className: string }) {
                   </span>
                 </td>
                 <td className="r">
-                  <button type="button" className="mini-btn" onClick={() => void close(l.sym, l.venue, managed || undefined)}>
+                  <button type="button" className="mini-btn" disabled={busy > 0} onClick={() => void close(l.sym, l.venue, managed || undefined)}>
                     Close
                   </button>
                 </td>
@@ -102,7 +107,7 @@ export function ActivityPanel({ className }: { className: string }) {
           </Table>
         )}
         {tab === 'orders' && (
-          <Table head={['Time', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Filled', '']} right={[4, 5, 6, 7]} empty={orders.length ? null : 'No open orders. Limit orders rest on Pacifica.'}>
+          <Table head={['Time (UTC)', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Filled', '']} right={[4, 5, 6, 7]} empty={orders.length ? null : 'No open orders. Limit orders rest on Pacifica.'}>
             {orders.map((o) => (
               <tr key={o.venue + o.ref}>
                 <td className="num dim">{fmtTime(o.at)}</td>
@@ -118,7 +123,13 @@ export function ActivityPanel({ className }: { className: string }) {
                   <button
                     type="button"
                     className="mini-btn"
-                    onClick={() => api(`/orders/${o.ref}/cancel`, { venue: o.venue }).then(() => (toast('Order cancelled.'), refresh()), (e: Error) => toast(e.message, 'bad'))}
+                    disabled={busy > 0}
+                    onClick={() => {
+                      setBusy((n) => n + 1);
+                      api(`/orders/${o.ref}/cancel`, { venue: o.venue })
+                        .then(() => (toast('Order cancelled.'), refresh()), (e: Error) => toast(e.message, 'bad'))
+                        .finally(() => setBusy((n) => n - 1));
+                    }}
                   >
                     Cancel
                   </button>
@@ -128,7 +139,7 @@ export function ActivityPanel({ className }: { className: string }) {
           </Table>
         )}
         {tab === 'fills' && (
-          <Table head={['Time', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Fee', 'Liquidity']} right={[4, 5, 6]} empty={fills.length ? null : 'No fills yet.'}>
+          <Table head={['Time (UTC)', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Fee', 'Liquidity']} right={[4, 5, 6]} empty={fills.length ? null : 'No fills yet.'}>
             {fills.map((f) => (
               <tr key={f.id}>
                 <td className="num dim">{fmtTime(f.ts)}</td>
@@ -177,7 +188,7 @@ export function ActivityPanel({ className }: { className: string }) {
 export function RoutesTable({ routes }: { routes: RouteRow[] }) {
   return (
     <Table
-      head={['Time', 'Market', 'Side', 'Size', 'Sent to', ...VENUES.map((v) => `${VENUE_NAMES[v]} all-in`), 'Saved']}
+      head={['Time (UTC)', 'Market', 'Side', 'Size', 'Sent to', ...VENUES.map((v) => `${VENUE_NAMES[v]} all-in`), 'Saved']}
       right={[3, 5, 6, 7]}
       empty={routes.length ? null : 'No routing decisions yet. Each order keeps both venues’ all-in prices and the bps saved.'}
     >

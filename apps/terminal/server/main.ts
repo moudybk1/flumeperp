@@ -15,6 +15,7 @@ import { RiskError } from './engine/risk.ts';
 import { createSessions, RateLimited, type Session } from './engine/session.ts';
 import { plansFor, type Plans } from './engine/plans.ts';
 import { live, LiveError } from './venues/live.ts';
+import { VenueError } from './venues/types.ts';
 import { FRAMES, llmModel, llmReady, readMarket, type Frame } from './engine/agent.ts';
 
 const { markets: MARKETS } = config;
@@ -140,18 +141,28 @@ const venueOf = (v: unknown, auto: boolean, field = 'venue'): Venue | 'auto' => 
   if (v === 'pacifica' || v === 'phoenix' || (auto && v === 'auto')) return v;
   throw invalid(`Venue must be ${auto ? 'auto, ' : ''}pacifica or phoenix.`, field);
 };
+// The names people see on the forms, for error messages; a field without one keeps its API name.
+const LABELS: Record<string, string> = {
+  maxOrderUsd: 'Max per order', maxPositionUsd: 'Max position per market', dailyLossUsd: 'Daily loss limit', leverage: 'Leverage',
+  slippageBps: 'Slippage (bps)', size: 'Size', notionalUsd: 'Order value (USD)', usd: 'Order value (USD)', price: 'Price', slices: 'Slices',
+  durationMin: 'Duration (minutes)', intervalSec: 'Interval (seconds)', stopLossUsd: 'Stop loss (USD)', takeProfitUsd: 'Take profit (USD)',
+  sizeUsd: 'Size per scalp (USD)', lossLimitUsd: 'Session loss limit (USD)', profitTargetUsd: 'Session target (USD)', hours: 'Session length (hours)',
+};
+const fmtN = (n: number) => n.toLocaleString('en-US');
 function numberOf(v: unknown, field: string, min: number, max: number, fallback?: number) {
+  const label = LABELS[field] ?? field;
   if (v === undefined || v === null || v === '') {
     if (fallback !== undefined) return fallback;
-    throw invalid(`Give ${field}.`, field);
+    throw invalid(`${label} is required.`, field);
   }
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
-  if (!Number.isFinite(n) || n < min || n > max) throw invalid(`${field} must be between ${min} and ${max}.`, field);
+  if (!Number.isFinite(n)) throw invalid(`${label} must be a number${typeof v === 'string' && v.includes(',') ? ', without commas' : ''}.`, field);
+  if (n < min || n > max) throw invalid(`${label} must be from ${fmtN(min)} to ${fmtN(max)}.`, field);
   return n;
 }
 const intOf = (v: unknown, field: string, min: number, max: number, fallback?: number) => {
   const n = numberOf(v, field, min, max, fallback);
-  if (!Number.isInteger(n)) throw invalid(`${field} must be a whole number.`, field);
+  if (!Number.isInteger(n)) throw invalid(`${LABELS[field] ?? field} must be a whole number.`, field);
   return n;
 };
 const slippageOf = (v: unknown, fallback?: number) => {
@@ -517,6 +528,8 @@ const server = createServer((req, res) => {
     }
     if (e instanceof RiskError) return json(res, 400, { error: 'refused', message: e.message, field: e.field });
     if (e instanceof RateLimited) return json(res, 429, { error: 'rate_limited', message: e.message });
+    // A venue's own refusal (a cancel Pacifica rejects, a rate limit) is the venue's reason, not a server fault.
+    if (e instanceof VenueError) return json(res, e.code === 'rate_limited' ? 429 : e.code === 'unavailable' ? 503 : 400, { error: e.code, message: e.message });
     console.error(e);
     json(res, 500, { error: 'unexpected', message: 'Something went wrong on the server. Try again.' });
   });

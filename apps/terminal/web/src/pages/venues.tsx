@@ -28,7 +28,7 @@ export function VenuesPage() {
       {!live && (
         <p className="notice">
           This server runs in paper mode: real books from both venues, simulated fills, a {fmtUsd(config?.paperBalanceUsd ?? 1000).replace('.00', '')} paper balance on each venue. No keys needed: open
-          Trade or Delta-neutral and start.
+          Trade or Agentic and start.
         </p>
       )}
       <div className="grid-2">
@@ -101,6 +101,8 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const builder = usePoll<Builder>('/venues/pacifica/builder', 60_000);
+  // One approval at a time: a second click fetched a new message, and the first signature then failed.
+  const [approving, setApproving] = useState<'no' | 'busy' | 'done'>('no');
 
   async function save() {
     setBusy(true);
@@ -127,13 +129,16 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
     }
   }
   async function approve() {
+    setApproving('busy');
     try {
       const { message } = await api<{ message: string }>('/venues/pacifica/builder/message', {});
       const sig = await w.signMessage(new TextEncoder().encode(message), me!.wallet);
       await api('/venues/pacifica/builder/submit', { signature: b58(sig) });
       toast('Builder fee approved on Pacifica.');
+      setApproving('done');
     } catch (e) {
       toast((e as Error).message, 'bad');
+      setApproving('no');
     }
   }
 
@@ -177,11 +182,11 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
           <p className="muted">
             Flume&apos;s fee is {(Number(builder.maxFeeRate) * 10_000).toFixed(1)} bps of each order it sends to Pacifica. Your wallet approves it once with a signed message; you can revoke it on Pacifica.
           </p>
-          {builder.approved ? (
+          {builder.approved || approving === 'done' ? (
             <Badge tone="ok">Approved</Badge>
           ) : (
-            <button type="button" className="mini-btn" onClick={approve}>
-              Approve with my wallet
+            <button type="button" className="mini-btn" disabled={approving === 'busy'} onClick={approve}>
+              {approving === 'busy' ? 'Check your wallet…' : 'Approve with my wallet'}
             </button>
           )}
         </div>

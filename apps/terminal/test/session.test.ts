@@ -15,12 +15,12 @@ const { plansFor } = await import('../server/engine/plans.ts');
 const { run, userByWallet } = await import('../server/db.ts');
 const { VenueError } = await import('../server/venues/types.ts');
 
-const market = { bid: 99.9, ask: 100.1, live: true, at: () => Date.now() };
+const market = { bid: 99.9, ask: 100.1, live: true, at: () => Date.now(), noBook: false };
 const feedOf = (venue: Venue, lot: number): MarketFeed => ({
   venue,
   start() {},
   live: () => market.live,
-  book: () => ({ bids: [{ price: market.bid, size: 1000 }], asks: [{ price: market.ask, size: 1000 }], at: market.at() }),
+  book: () => (market.noBook ? undefined : { bids: [{ price: market.bid, size: 1000 }], asks: [{ price: market.ask, size: 1000 }], at: market.at() }),
   ticker: () => undefined,
   fees: () => ({ takerBps: 4, makerBps: 1 }),
   lot: () => lot,
@@ -63,6 +63,21 @@ test('daily loss: a venue that drops out or connects late moves nothing; a real 
   await tick();
   assert.equal(s.day().lossUsd, loss, 'the loss stays when its venue drops out');
   Object.assign(market, { bid: 99.9, ask: 100.1 });
+});
+
+test('daily loss: no day row while a position has no book to price it (a restart before the books arrive)', async () => {
+  const { s, tick } = await open();
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  const { run, all } = await import('../server/db.ts');
+  run('delete from venue_days where user_id = ?', s.user.id); // a new UTC day, the books not in yet
+  market.noBook = true;
+  await tick();
+  market.noBook = false;
+  const rows = () => all<{ venue: string }>('select venue from venue_days where user_id = ?', s.user.id).map((r) => r.venue).sort();
+  assert.deepEqual(rows(), ['phoenix'], 'Pacifica, valued at the entry price, writes nothing');
+  await tick();
+  assert.deepEqual(rows(), ['pacifica', 'phoenix']);
+  assert.equal(s.day().lossUsd, 0);
 });
 
 test('Kill: closes on a stale book, and a cancel that fails does not keep a position open', async () => {
