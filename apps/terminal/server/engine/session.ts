@@ -41,6 +41,7 @@ export type OrderRecord = {
   ref: string | null;
   error?: string;
   route?: Route | null;
+  fill?: { size: number; price: number }; // what filled by the time the venue answered: size and average price
 };
 
 export class RateLimited extends Error {}
@@ -364,8 +365,10 @@ export class Session {
         onRef: (ref) => run('update orders set venue_ref = ? where id = ?', ref, id),
       });
       record.ref = res.ref;
-      const filled = get<{ n: number }>('select count(*) n from fills where user_id = ? and order_id = ?', this.user.id, id)!.n > 0;
-      record.status = filled ? 'filled' : res.status;
+      // Paper fills before place() returns; a live fill usually lands later, and the ticket then shows the quote.
+      const f = get<{ size: number | null; px: number | null }>('select sum(size) size, sum(size * price) / sum(size) px from fills where user_id = ? and order_id = ?', this.user.id, id)!;
+      if (f.size && f.px) record.fill = { size: f.size, price: f.px };
+      record.status = record.fill ? 'filled' : res.status;
       run("update orders set status = ?, venue_ref = coalesce(?, venue_ref), updated_at = ? where id = ? and status = 'sending'", res.status, res.ref, Date.now(), id);
     } catch (e) {
       record.status = 'rejected';

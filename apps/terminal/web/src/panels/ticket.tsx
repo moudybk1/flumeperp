@@ -81,7 +81,9 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
       toast(
         o.status === 'resting'
           ? `Limit ${side} ${fmtSize(o.size)} ${sym} at ${fmtPrice(o.price)} rests on ${where}.`
-          : `${side === 'buy' ? 'Buy' : 'Sell'} ${fmtUsd(o.size * (o.route?.quotes.find((x) => x.venue === o.venue)?.avgPrice ?? ref ?? 0))} sent to ${where}${saved}.`,
+          : o.fill
+            ? `${side === 'buy' ? 'Bought' : 'Sold'} ${fmtSize(o.fill.size)} ${sym} at ${fmtPrice(o.fill.price)} (${fmtUsd(o.fill.size * o.fill.price)}) on ${where}${saved}.`
+            : `${side === 'buy' ? 'Buy' : 'Sell'} ${fmtUsd(o.size * (o.route?.quotes.find((x) => x.venue === o.venue)?.avgPrice ?? ref ?? 0))} sent to ${where}${saved}.`,
       );
       refresh();
     } catch (e) {
