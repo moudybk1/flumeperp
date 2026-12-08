@@ -280,3 +280,49 @@ test('a non-numeric operator cap stops the server at startup (QA #8)', () => {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /CAP_ORDER_USD must be a plain number, got "1,000"/);
 });
+
+test("the venues' deposit and withdrawal records: sign from the type, only since the day's first reading (QA #5)", async () => {
+  const { pacificaLive } = await import('../server/venues/pacifica-live.ts');
+  const { phoenixLive } = await import('../server/venues/phoenix-live.ts');
+  const since = Date.parse('2026-12-08T09:00:00Z');
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19) + 'Z';
+  const pages: Record<string, unknown> = {
+    // Pacifica, newest first. The deposit_release only moves the deposit above; the old deposit is before `since`.
+    [`balance/history?account=W&start_time=${since}&limit=100`]: {
+      success: true,
+      data: [
+        { event_type: 'withdraw', amount: '300', created_at: since + 5_000 },
+        { event_type: 'deposit_release', amount: '100', created_at: since + 3_100 },
+        { event_type: 'deposit', amount: '100', created_at: since + 3_000 },
+      ],
+      has_more: true,
+      next_cursor: 'c2',
+    },
+    'cursor=c2': { success: true, data: [{ event_type: 'subaccount_transfer', amount: '-50', created_at: since + 1_000 }, { event_type: 'deposit', amount: '999', created_at: since - 1_000 }], has_more: true, next_cursor: 'c3' },
+    // Phoenix, newest first; a transfer has no USD value, only base units.
+    'collateral-history-v2?pdaIndex=0&limit=100': {
+      data: [
+        { category: 'withdrawal', valueUsd: '-200', timestamp: iso(since + 5_000), traderSubaccountIndex: 0 },
+        { category: 'transfer', symbol: 'USDC', amount: 50_000_000, valueUsd: null, timestamp: iso(since + 2_000), traderSubaccountIndex: 0 },
+        { category: 'deposit', valueUsd: '75', timestamp: iso(since - 10_000), traderSubaccountIndex: 0 },
+      ],
+      hasMore: false,
+    },
+  };
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    const key = Object.keys(pages).find((k) => String(url).endsWith(k));
+    return new Response(JSON.stringify(key ? pages[key] : { error: 'not mocked' }), { status: key ? 200 : 404 });
+  }) as typeof fetch;
+  try {
+    const pac = pacificaLive({ network: 'mainnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32)), builderCode: null });
+    assert.equal(await pac.transfers!(since), -300 + 100 - 50);
+    assert.equal(asked.length, 2, 'stops at the first page older than since');
+    const phx = phoenixLive({ wallet: 'W', delegateSecret: new Uint8Array(64), feePayerSecret: null, mid: () => null, markets: [] });
+    assert.equal(await phx.transfers!(since), -200 + 50);
+  } finally {
+    globalThis.fetch = real;
+  }
+});

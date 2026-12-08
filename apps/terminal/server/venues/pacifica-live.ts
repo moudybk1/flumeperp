@@ -71,7 +71,7 @@ export async function pacificaPost(network: 'mainnet' | 'testnet', path: string,
   return data?.data ?? data; // success answers come wrapped or bare
 }
 
-async function pacificaGet(network: 'mainnet' | 'testnet', path: string) {
+async function pacificaGet(network: 'mainnet' | 'testnet', path: string, whole = false) {
   let res: Response;
   try {
     res = await fetch(`${REST[network]}${path}`, { signal: AbortSignal.timeout(10_000) });
@@ -80,7 +80,7 @@ async function pacificaGet(network: 'mainnet' | 'testnet', path: string) {
   }
   const data = await res.json().catch(() => null);
   if (!res.ok || data?.success === false) throw venueError(res.status, data);
-  return data?.data ?? data;
+  return whole ? data : (data?.data ?? data);
 }
 
 export type PacificaOptions = {
@@ -225,6 +225,29 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
     },
     onFill(cb) {
       listeners.push(cb);
+    },
+    // Balance history without trades lists deposit, deposit_release, withdraw, subaccount_transfer and payout. The sign
+    // comes from the type (the docs do not give the amount's); deposit_release only moves a deposit already counted.
+    // The order of pages is not documented either: newest first stops at the first page older than `sinceMs`.
+    async transfers(sinceMs) {
+      let usd = 0;
+      let cursor = '';
+      for (let page = 0; page < 5; page++) { // ponytail: 500 transfer events at most; page further if an account moves money that often
+        const r = await pacificaGet(o.network, `/account/balance/history?account=${o.wallet}&start_time=${sinceMs}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, true);
+        const rows: any[] = Array.isArray(r?.data) ? r.data : [];
+        for (const x of rows) {
+          if (Number(x.created_at) < sinceMs) continue;
+          const a = Math.abs(Number(x.amount));
+          if (x.event_type === 'deposit' || x.event_type === 'payout') usd += a;
+          else if (x.event_type === 'withdraw') usd -= a;
+          else if (x.event_type === 'subaccount_transfer') usd += Number(x.amount); // either way: only its sign can tell
+        }
+        const newestFirst = rows.length < 2 || Number(rows[0].created_at) >= Number(rows[rows.length - 1].created_at);
+        if (!r?.has_more || !r.next_cursor || (newestFirst && Number(rows[rows.length - 1]?.created_at) < sinceMs)) break;
+        cursor = String(r.next_cursor);
+      }
+      if (!Number.isFinite(usd)) throw new VenueError('unavailable', 'Pacifica balance history is not readable.');
+      return usd;
     },
   };
 }

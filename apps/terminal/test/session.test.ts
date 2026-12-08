@@ -228,3 +228,26 @@ test('pairs: a leg the venue took but never filled is topped up once the pair op
   assert.equal(plan().status, 'open');
   p.stop();
 });
+
+test('daily loss: a withdrawal the venue reports is not a loss, and does not Kill (QA #5)', async () => {
+  const { s, tick } = await open();
+  await tick();
+  const c = s.clients.get('pacifica')!;
+  const state = c.state;
+  let out = 0;
+  c.transfers = async () => -out;
+  c.state = () => ({ ...state()!, equityUsd: state()!.equityUsd - out });
+  out = 300; // the user withdrew 300 USD from Pacifica
+  await tick();
+  assert.equal(s.day().lossUsd, 0);
+  assert.equal(s.settings().killed, null);
+
+  c.transfers = async () => {
+    throw new Error('Pacifica unreachable');
+  };
+  out = 400; // another 100 USD gone, and the venue cannot say why: that counts
+  (s as unknown as { transfersAt: Map<string, number> }).transfersAt.clear();
+  await tick();
+  assert.equal(s.day().lossUsd, 100);
+  await until(() => s.settings().killed?.reason === 'daily_loss', 5_000);
+});

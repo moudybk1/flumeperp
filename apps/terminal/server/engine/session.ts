@@ -201,10 +201,11 @@ export class Session {
     // Each venue is measured against its own first equity of the day (venue_days, kept by the tick). A venue connected
     // at noon starts from its noon equity, and one that drops out keeps the loss it had: neither moves the total.
     const d = today();
-    const rows = all<{ start_equity: number; equity: number }>('select start_equity, equity from venue_days where user_id = ? and day = ?', this.user.id, d);
-    const sum = (k: 'start_equity' | 'equity') => rows.reduce((n, r) => n + r[k], 0);
+    const rows = all<{ start_equity: number; equity: number; transfers: number }>('select start_equity, equity, transfers from venue_days where user_id = ? and day = ?', this.user.id, d);
+    const sum = (k: 'start_equity' | 'equity' | 'transfers') => rows.reduce((n, r) => n + r[k], 0);
     const equity = rows.length ? sum('equity') : this.equity();
-    const startEquity = rows.length ? sum('start_equity') : equity;
+    // Money moved in or out since then is not a result: it moves the start, not the loss.
+    const startEquity = rows.length ? sum('start_equity') + sum('transfers') : equity;
     return { day: d, startEquity, equity, lossUsd: Math.max(0, startEquity - equity), limitUsd: this.settings().dailyLossUsd };
   }
   /** Net size each running plan holds per venue and market, from its own fills: who manages which part of a position. */
@@ -497,6 +498,24 @@ export class Session {
       this.killTriedAt = Date.now();
     }
   }
+  private transfersAt = new Map<Venue, number>();
+  /** Deposits and withdrawals on each venue since its first equity of the day, from the venue's own records, when the
+   *  last figure is older than `maxAgeMs`. A venue that does not answer keeps its last figure. */
+  private async syncTransfers(maxAgeMs: number) {
+    const d = today();
+    await Promise.all(
+      [...this.clients].map(async ([v, c]) => {
+        if (!c.transfers || Date.now() - (this.transfersAt.get(v) ?? 0) < maxAgeMs) return;
+        const row = get<{ started_at: number | null }>('select started_at from venue_days where user_id = ? and day = ? and venue = ?', this.user.id, d, v);
+        if (!row) return;
+        this.transfersAt.set(v, Date.now());
+        try {
+          const usd = await c.transfers(row.started_at ?? Date.parse(`${d}T00:00:00Z`));
+          if (Number.isFinite(usd)) run('update venue_days set transfers = ? where user_id = ? and day = ? and venue = ?', usd, this.user.id, d, v);
+        } catch {}
+      }),
+    );
+  }
   /** Venues with a key that did not connect: what they hold is unknown. */
   private blind() {
     return VENUES.filter((v) => !this.clients.has(v) && this.venueState.get(v)!.state === 'error');
@@ -535,8 +554,8 @@ export class Session {
       // A missing or zero equity (an answer without the field) is no reading: it would count the whole account as lost.
       if (st.equityUsd > 0) {
         run(
-          'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
-          this.user.id, d, v, st.equityUsd, st.equityUsd,
+          'insert into venue_days (user_id, day, venue, start_equity, equity, started_at) values (?, ?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
+          this.user.id, d, v, st.equityUsd, st.equityUsd, st.at,
         );
       }
       // An account the venue has stopped reporting: say so, once, and say when it is back.
@@ -547,8 +566,15 @@ export class Session {
         alert(this.user.id, 'venue_down', `${NAMES[v]} stopped reporting the account; nothing new opens there until it answers.`, { venue: v });
       } else if (!silent && vs.state === 'error') this.venueState.set(v, { state: 'connected', message: null });
     }
-    const day = this.day();
+    // A withdrawal is not a loss. The venues' records cost rate limit (Pacifica: about 9 of 100 credits a minute), so
+    // they are read every 5 minutes, every minute near the limit, and fresh before a daily-loss Kill.
+    await this.syncTransfers(300_000);
+    let day = this.day();
     const s = this.settings();
+    if (day.lossUsd >= 0.7 * s.dailyLossUsd) {
+      await this.syncTransfers(!s.killed && day.lossUsd >= s.dailyLossUsd ? 0 : 60_000);
+      day = this.day();
+    }
     const exposed = this.blind().length > 0 || [...this.clients.values()].some((c) => (c.state()?.positions ?? []).some((p) => p.size !== 0));
     if (!s.killed && day.lossUsd >= s.dailyLossUsd) void this.kill('daily_loss');
     else if (day.lossUsd >= 0.7 * s.dailyLossUsd && this.warnedDay !== d) {
