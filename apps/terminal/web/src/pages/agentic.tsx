@@ -329,7 +329,7 @@ function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
           {p.input.leverage ? ` · ${p.input.leverage}x` : ''}
         </b>
         <Badge tone={badge[1]}>{badge[0]}</Badge>
-        <span className="muted">{fmtDateTime(p.createdAt)}</span>
+        <span className="muted">{fmtDateTime(p.createdAt)} UTC</span>
       </header>
       {!done && <p className="agent-now">{st.note}</p>}
       <div className="stats-strip">
@@ -367,13 +367,13 @@ function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
       )}
       {st.governor && (
         <p className="agent-gov">
-          <b>{st.governor.source === 'model' ? 'AI governor' : 'Rules'}</b> <time className="num">{fmtTime(st.governor.at)}</time> {st.governor.reason}
+          <b>{st.governor.source === 'model' ? 'AI governor' : 'Rules'}</b> <time className="num">{fmtTime(st.governor.at)} UTC</time> {st.governor.reason}
         </p>
       )}
       <ol className="agent-log" aria-label="Decisions">
         {[...st.log].reverse().map((l: { at: number; text: string }, i: number) => (
           <li key={i}>
-            <time className="num">{fmtTime(l.at)}</time>
+            <time className="num">{fmtTime(l.at)} UTC</time>
             <span>{l.text}</span>
           </li>
         ))}

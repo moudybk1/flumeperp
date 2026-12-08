@@ -96,7 +96,7 @@ export function ActivityPanel({ className }: { className: string }) {
           </Table>
         )}
         {tab === 'orders' && (
-          <Table head={['Time', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Filled', '']} right={[4, 5, 6, 7]} empty={orders.length ? null : 'No open orders. Limit orders rest on Pacifica.'}>
+          <Table head={['Time (UTC)', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Filled', '']} right={[4, 5, 6, 7]} empty={orders.length ? null : 'No open orders. Limit orders rest on Pacifica.'}>
             {orders.map((o) => (
               <tr key={o.venue + o.ref}>
                 <td className="num dim">{fmtTime(o.at)}</td>
@@ -122,7 +122,7 @@ export function ActivityPanel({ className }: { className: string }) {
           </Table>
         )}
         {tab === 'fills' && (
-          <Table head={['Time', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Fee', 'Liquidity']} right={[4, 5, 6]} empty={fills.length ? null : 'No fills yet.'}>
+          <Table head={['Time (UTC)', 'Market', 'Venue', 'Side', 'Size', 'Price', 'Fee', 'Liquidity']} right={[4, 5, 6]} empty={fills.length ? null : 'No fills yet.'}>
             {fills.map((f) => (
               <tr key={f.id}>
                 <td className="num dim">{fmtTime(f.ts)}</td>
@@ -169,7 +169,7 @@ export function ActivityPanel({ className }: { className: string }) {
 export function RoutesTable({ routes }: { routes: RouteRow[] }) {
   return (
     <Table
-      head={['Time', 'Market', 'Side', 'Size', 'Sent to', ...VENUES.map((v) => `${VENUE_NAMES[v]} all-in`), 'Saved']}
+      head={['Time (UTC)', 'Market', 'Side', 'Size', 'Sent to', ...VENUES.map((v) => `${VENUE_NAMES[v]} all-in`), 'Saved']}
       right={[3, 5, 6, 7]}
       empty={routes.length ? null : 'No routing decisions yet. Each order keeps both venues’ all-in prices and the bps saved.'}
     >

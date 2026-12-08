@@ -154,7 +154,7 @@ export function TwapCard({ p, onCancel }: { p: PlanView; onCancel: () => void })
           #{p.id} · {p.input.side === 'buy' ? 'Buy' : 'Sell'} {fmtUsd(p.input.notionalUsd)} {p.sym}-PERP
         </b>
         <Badge tone={done ? (p.outcome === 'completed' ? 'ok' : p.outcome === 'cancelled' ? undefined : 'bad') : 'cyan'}>{done ? p.outcome : 'running'}</Badge>
-        <span className="muted">{fmtDateTime(p.createdAt)}</span>
+        <span className="muted">{fmtDateTime(p.createdAt)} UTC</span>
       </header>
       <div className="meter big" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
         <i style={{ width: `${progress}%` }} />

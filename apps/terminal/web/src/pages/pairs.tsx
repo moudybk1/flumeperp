@@ -216,7 +216,7 @@ export function PairCard({ p, onClose }: { p: PlanView; onClose: () => void }) {
           #{p.id} · {p.sym}-PERP
         </b>
         <Badge tone={done ? OUTCOME_TONE[p.outcome ?? ''] : p.status === 'open' ? 'ok' : 'cyan'}>{done ? p.outcome?.replace('_', ' ') : st.phase}</Badge>
-        <span className="muted">{fmtDateTime(p.createdAt)}</span>
+        <span className="muted">{fmtDateTime(p.createdAt)} UTC</span>
       </header>
       <table className="tbl">
         <thead>

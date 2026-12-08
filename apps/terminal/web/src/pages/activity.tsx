@@ -36,7 +36,7 @@ export function ActivityPage() {
         <div className="pbody tall">
           {tab === 'routes' && <RoutesTable routes={routes} />}
           {tab === 'orders' && (
-            <Table head={['When', 'Source', 'Venue', 'Market', 'Side', 'Size', 'Type', 'Status']} right={[5]} empty={orders.length ? null : 'No orders yet.'}>
+            <Table head={['When (UTC)', 'Source', 'Venue', 'Market', 'Side', 'Size', 'Type', 'Status']} right={[5]} empty={orders.length ? null : 'No orders yet.'}>
               {orders.map((o) => (
                 <tr key={o.id}>
                   <td className="num dim">{fmtDateTime(o.created_at)}</td>
@@ -59,7 +59,7 @@ export function ActivityPage() {
             </Table>
           )}
           {tab === 'fills' && (
-            <Table head={['When', 'Venue', 'Market', 'Side', 'Size', 'Price', 'Fee', 'Liquidity']} right={[4, 5, 6]} empty={fills.length ? null : 'No fills yet.'}>
+            <Table head={['When (UTC)', 'Venue', 'Market', 'Side', 'Size', 'Price', 'Fee', 'Liquidity']} right={[4, 5, 6]} empty={fills.length ? null : 'No fills yet.'}>
               {fills.map((f) => (
                 <tr key={f.id}>
                   <td className="num dim">{fmtDateTime(f.ts)}</td>
@@ -77,7 +77,7 @@ export function ActivityPage() {
             </Table>
           )}
           {tab === 'events' && (
-            <Table head={['When', 'Kind', 'Detail']} right={[]} empty={events.length ? null : 'No events yet.'}>
+            <Table head={['When (UTC)', 'Kind', 'Detail']} right={[]} empty={events.length ? null : 'No events yet.'}>
               {events.map((e) => (
                 <tr key={e.id}>
                   <td className="num dim">{fmtDateTime(e.at)}</td>
