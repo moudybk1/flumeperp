@@ -491,10 +491,14 @@ export class Session {
     for (const [v, c] of this.clients) {
       const st = c.state();
       if (!st) continue;
-      run(
-        'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
-        this.user.id, d, v, st.equityUsd, st.equityUsd,
-      );
+      // Paper values a position at its entry price until the venue's book arrives: no day row from that, or the first
+      // tick after a restart across midnight would start the day at entry prices (a phantom loss once the books come).
+      if (st.positions.every((p) => midOf(this.feed(v), p.sym) !== null)) {
+        run(
+          'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
+          this.user.id, d, v, st.equityUsd, st.equityUsd,
+        );
+      }
       // An account the venue has stopped reporting: say so, once, and say when it is back.
       const vs = this.venueState.get(v)!;
       const silent = now - st.at > STALE_ACCOUNT_MS;
