@@ -67,7 +67,7 @@ async function json(url: string): Promise<any> {
   }
 }
 
-type Venue = 'pacifica' | 'phoenix';
+export type Venue = 'pacifica' | 'phoenix';
 const PAGE: Record<Venue, number> = { pacifica: 3990, phoenix: 2490 };
 function page(venue: Venue, sym: string, iv: Interval, from: number, to: number): Promise<Candle[]> {
   if (venue === 'pacifica') {
@@ -80,7 +80,7 @@ function page(venue: Venue, sym: string, iv: Interval, from: number, to: number)
   );
 }
 
-async function candles(venue: Venue, sym: string, iv: Interval, from: number): Promise<Candle[]> {
+export async function candles(venue: Venue, sym: string, iv: Interval, from: number): Promise<Candle[]> {
   const now = Date.now();
   const file = `data/replay/${venue}-${sym}-${iv}-${new Date(from).toISOString().slice(0, 10)}-${new Date(now).toISOString().slice(0, 10)}.json`;
   try {

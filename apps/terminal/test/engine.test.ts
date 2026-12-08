@@ -201,6 +201,23 @@ test('agent replay: a dip in an uptrend takes the target; a bar touching both st
   assert.equal(replay([...dip, { ...bar(60, 102), high: tp + 0.5 }], d1, h4, 'short', 60, 4).length, 0); // the gate: short against a bullish D1/H4
 });
 
+import { indicators, sim, strategies } from '../scripts/strategy-replay.ts';
+test('strategy replay: a breakout trails 3 ATR under the best close, and leaves when D1/H4 stop agreeing', () => {
+  const bar = (i: number, close: number) => ({ time: i * 3600, open: close, high: close + 0.5, low: close - 0.5, close, volume: 0 });
+  const flat = Array.from({ length: 61 }, (_, i) => bar(i, 100));
+  // breaks out at 61, runs to 110, then bar 64 opens at 107 and falls through the trail
+  const run = [...flat, bar(61, 102), bar(62, 106), bar(63, 110), { time: 64 * 3600, open: 107, high: 107.5, low: 104, close: 104.5, volume: 0 }];
+  const x = indicators(run);
+  const up = run.map(() => 'bullish' as const);
+  const [t] = sim(run, x, up, 3600, 'long', strategies(run, x).breakout!);
+  const trail = 110 - 3 * x.atr[63]!; // set at bar 63's close
+  assert.ok(t && trail > 104 && trail < 107, `trail ${trail}`);
+  close(t.gross, (trail / 102 - 1) * 1e4);
+  const turn = up.map((g, i) => (i >= 63 ? ('mixed' as const) : g));
+  const [g] = sim(run, x, turn, 3600, 'long', strategies(run, x).breakout!);
+  close(g!.gross, (110 / 102 - 1) * 1e4); // out at bar 63's close, the first bar D1/H4 no longer agree
+});
+
 test('governor bounds: size stays in 0..1 and rises at most 0.25 a review; the reply JSON is found however it is wrapped', () => {
   assert.equal(clampSize(1.5, 1), 1);
   assert.equal(clampSize(-1, 1), 0);
