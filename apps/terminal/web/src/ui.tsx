@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
 import { VENUE_NAMES, VENUE_SHORT, type Venue } from './api.ts';
 
 export const Chevron = () => (
@@ -194,6 +194,29 @@ export const Badge = ({ tone, children }: { tone?: 'ok' | 'warn' | 'bad' | 'cyan
     {children}
   </span>
 );
+
+/** A page that throws while rendering shows this instead of a blank app; the server keeps every order and plan. */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="page">
+        <div className="empty-state" role="alert">
+          <b>This page stopped working.</b>
+          <span>Your orders, positions and plans are on the server and keep running.</span>
+          <span className="num">{this.state.error.message}</span>
+          <button type="button" className="mini-btn" onClick={() => location.reload()}>
+            Reload the page
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (

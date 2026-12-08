@@ -9,7 +9,7 @@ import { api, fmtUsd, shortAddr, VENUE_NAMES, type Me } from './api.ts';
 import { AppProvider, useApp } from './store.tsx';
 import { useFlumeWallet, walletErrors, WalletProviders } from './wallet.ts';
 import { b58 } from './b58.ts';
-import { Chevron } from './ui.tsx';
+import { Chevron, ErrorBoundary } from './ui.tsx';
 import { TradePage } from './pages/trade.tsx';
 import { AgenticPage } from './pages/agentic.tsx';
 import { VenuesPage } from './pages/venues.tsx';
@@ -132,7 +132,9 @@ function Shell() {
       )}
 
       <main className="main">
-        <Page />
+        <ErrorBoundary key={page.path}>
+          <Page />
+        </ErrorBoundary>
       </main>
 
       <footer className="statusbar">
