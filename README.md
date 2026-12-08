@@ -43,7 +43,7 @@ never takes custody of the money.
 - Leverage for manual orders is set from the order ticket, anywhere from 1x to 20x.
 - On a phone, the trade screen splits into Chart, Book and Trade tabs, with Buy and Sell kept in reach.
 
-![The Activity page: six routing decisions, each with both venues' all-in prices and the bps saved](docs/images/activity.png)
+![The Activity page: each routing decision with both venues' all-in prices and the bps saved; orders sent to a named venue are marked](docs/images/activity.png)
 
 ### Agentic strategies
 
