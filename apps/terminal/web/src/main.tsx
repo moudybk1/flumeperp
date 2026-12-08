@@ -42,6 +42,11 @@ function Shell() {
     if (page.path !== '/') document.title = `${page.label} | Flume`; // Trade titles itself by market
   }, [page]);
 
+  // The other mode runs on its own server. Paper to live is the move that can cost money: confirm it first.
+  function switchMode(e: MouseEvent<HTMLAnchorElement>) {
+    if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) e.preventDefault();
+  }
+
   async function kill() {
     if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
     try {
@@ -65,11 +70,25 @@ function Shell() {
           ))}
         </nav>
         <div className="topbar-right">
-          {config && (
-            <span className={`mode-pill ${live ? 'is-live' : 'is-paper'}`} title={live ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
+          {config?.switchUrl ? (
+            <a
+              className={`mode-pill mode-switch ${live ? 'is-live' : 'is-paper'}`}
+              href={config.switchUrl}
+              onClick={switchMode}
+              title={live ? 'Mainnet, real funds. Switch to paper trading' : 'Simulated fills. Switch to mainnet: real funds'}
+              aria-label={live ? 'Live mode. Switch to paper trading' : 'Paper mode. Switch to mainnet, real funds'}
+            >
               <i aria-hidden="true" />
               {live ? 'Live' : 'Paper'}
-            </span>
+              <SwitchIcon />
+            </a>
+          ) : (
+            config && (
+              <span className={`mode-pill ${live ? 'is-live' : 'is-paper'}`} title={live ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
+                <i aria-hidden="true" />
+                {live ? 'Live' : 'Paper'}
+              </span>
+            )
           )}
           {account && (
             <>
@@ -220,6 +239,7 @@ const StopIcon = icon('M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 
 const WalletIcon = icon('M2 5.25A1.5 1.5 0 0 1 3.5 3.75h9A1.5 1.5 0 0 1 14 5.25v6.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.75zM14 7.25h-2.75a1.25 1.25 0 0 0 0 2.5H14M4 3.75l6.5-2v2');
 const CopyIcon = icon('M5.75 5.75h7.5v7.5h-7.5zM10.25 5.75v-3h-7.5v7.5h3');
 const ExternalIcon = icon('M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.25 9.5v3.75h-8.5v-8.5H6.5');
+const SwitchIcon = icon('M4.75 5.75h8.5l-2.5-2.5M11.25 10.25h-8.5l2.5 2.5');
 const SignOutIcon = icon('M6.25 2.75h-3.5v10.5h3.5M10.5 5.25 13.25 8l-2.75 2.75M13.25 8H6.5');
 
 /**

@@ -13,6 +13,10 @@ if (mode === 'live' && (!env.FLUME_MASTER_KEY || !env.SESSION_SECRET)) throw new
 const port = num(env.PORT, 8787);
 const origin = env.PUBLIC_ORIGIN ?? `http://localhost:${port}`;
 if (env.NODE_ENV === 'production' && !origin.startsWith('https://')) throw new Error('In production PUBLIC_ORIGIN must be https.');
+// SWITCH_URL: the terminal in the other mode (a paper server names the live one and back); the mode pill links there.
+const switchUrl = env.SWITCH_URL || null;
+if (switchUrl && !/^https?:\/\/[^/]/.test(switchUrl)) throw new Error('SWITCH_URL must be an http(s) URL.');
+if (switchUrl && env.NODE_ENV === 'production' && !switchUrl.startsWith('https://')) throw new Error('In production SWITCH_URL must be https.');
 
 /** FLUME_MASTER_KEY: 32 random bytes as base64 (openssl rand -base64 32); any other length is refused.
  *  Unset in paper mode: random per boot, so sessions and paper keys do not survive restarts. */
@@ -34,6 +38,7 @@ export const config = {
   port,
   host: env.HOST ?? '127.0.0.1',
   origin,
+  switchUrl,
   secure: origin.startsWith('https://'),
   dataDir: env.DATA_DIR ?? 'data',
   markets: (env.MARKETS ?? 'SOL,BTC,ETH').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),

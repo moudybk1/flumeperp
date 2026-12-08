@@ -102,5 +102,8 @@ export function signOut(uid: number) {
   event(uid, 'signed_out');
 }
 
+// A paper and a live server on one host (localhost:8799 and :8787) would share a cookie: cookies ignore the port.
+// Live takes its own name; paper keeps the old one so its guests keep their accounts.
+export const COOKIE = config.mode === 'live' ? 'flume_live_session' : 'flume_session';
 export const cookie = (token: string, maxAge = SESSION_MS / 1000) =>
-  `flume_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secure ? '; Secure' : ''}`;
+  `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secure ? '; Secure' : ''}`;

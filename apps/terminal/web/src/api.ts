@@ -10,6 +10,7 @@ import type { Candle, Interval, Trade } from '../../server/venues/feed.ts';
 export type { Account, Candle, EventRow, FillRow, Insight, Interval, MarketView, OrderRecord, OrderRow, PlanView, Route, RouteRow, Trade, Venue, VenueView };
 export type Config = {
   mode: 'paper' | 'live';
+  switchUrl: string | null; // the terminal in the other mode, when the server names one
   markets: string[];
   paperBalanceUsd: number;
   slippageBps: number;

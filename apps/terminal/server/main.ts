@@ -5,7 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { config } from './config.ts';
 import { all, db, run } from './db.ts';
-import { AuthError, cookie, guest, identify, nonce, signOut, verifySignIn, type Identity } from './auth.ts';
+import { AuthError, COOKIE, cookie, guest, identify, nonce, signOut, verifySignIn, type Identity } from './auth.ts';
 import { pacificaFeed } from './venues/pacifica.ts';
 import { phoenixFeed } from './venues/phoenix.ts';
 import { INTERVALS, type Interval } from './venues/feed.ts';
@@ -35,6 +35,7 @@ async function sessionFor(id: Identity): Promise<{ s: Session; p: Plans }> {
 const publicConfig = {
   mode: config.mode,
   live: config.mode === 'live',
+  switchUrl: config.switchUrl,
   pacificaNetwork: config.pacificaNetwork,
   markets: MARKETS,
   venues: [
@@ -175,7 +176,7 @@ const signInOrigin = (req: IncomingMessage) => {
   return LOOPBACK.test(new URL(config.origin).host) && LOOPBACK.test(host) ? `http://${host}` : config.origin;
 };
 
-const tokenOf = (req: IncomingMessage) => (req.headers.cookie ?? '').match(/(?:^|;\s*)flume_session=([^;]+)/)?.[1];
+const tokenOf = (req: IncomingMessage) => (req.headers.cookie ?? '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`))?.[1];
 
 // ── Static web app ───────────────────────────────────────────────────────────
 const WEB = resolve(import.meta.dirname, '../web');
