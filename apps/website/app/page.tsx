@@ -104,19 +104,34 @@ const STEPS = [
   },
 ];
 
+// Why each kind of trader would use Flume: the chore it takes away, never a promised gain. The notes stay factual:
+// TWAP limits in server/main.ts, default risk limits in server/engine/risk.ts
 const TRADERS = [
   {
     who: 'Pacifica traders',
-    text: 'Your next Pacifica order may be cheaper on Phoenix. Flume checks both, fees included.',
+    text: 'Know before you send whether Phoenix would fill the same order for less, without opening a second app.',
+    note: "Both prices include each venue's taker fee.",
   },
-  { who: 'Phoenix traders', text: "See both venues' all-in price before you send." },
+  {
+    who: 'Phoenix traders',
+    text: "When Pacifica's book has the better price for your size, your order goes there from the same ticket.",
+    note: 'Every routed order keeps both quotes, so you can check the choice later.',
+  },
   {
     who: 'Funding traders',
-    text: 'Earn the Pacifica-Phoenix funding gap in one click, with one stop for both legs.',
-    note: 'Before fees and price moves. Funding rates change every hour; a pair earns this only while the gap lasts.',
+    text: 'Open the long on one venue and the short on the other as one trade, not two apps and two orders that fill apart.',
+    note: 'Funding rates change and can turn against a pair. Fees and price moves count as well.',
   },
-  { who: 'Size traders', text: 'TWAP across two Solana books, every slice routed.' },
-  { who: 'Newcomers', text: 'Trade on real prices with play money first.' },
+  {
+    who: 'Size traders',
+    text: 'Spread a large order over time instead of hitting one book at once.',
+    note: 'Up to 200 slices over as long as 24 hours. With the venue on auto, each slice goes to the better price.',
+  },
+  {
+    who: 'Newcomers',
+    text: 'Learn perps on live markets without risking money: real order books, simulated fills.',
+    note: "Default limits cap an order at $250 and a day's loss at $50.",
+  },
 ];
 
 // Terminal fragment rows. Prices are illustrative; taker fees are the venues' published rates.
@@ -442,7 +457,7 @@ export default function Home() {
             <i />
           </div>
           <div className="traders-head" data-reveal-group>
-            <Head chip="Who it is for" a="Find your" b="edge" />
+            <Head chip="Who it is for" a="Find your" b="fit" />
             <p data-reveal>
               Flume is built for people who trade perps on Solana and want both books without juggling two apps or
               handing over a wallet.
