@@ -579,7 +579,7 @@ export default function Home() {
             <h2>Get started</h2>
             <a href={LINKS.app}>Paper mode</a>
             <a href={LINKS.mainnet}>Mainnet</a>
-            {LINKS.demo !== '#' && <a href={LINKS.demo}>Demo video</a>}
+            {LINKS.demo !== '#' && <a href={LINKS.demo}>Pitch video</a>}
             <a href={LINKS.github}>GitHub</a>
             {LINKS.x !== '#' && <a href={LINKS.x}>X</a>}
           </nav>

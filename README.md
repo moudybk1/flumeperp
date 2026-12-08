@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="https://app.eflume.xyz"><b>Try it in paper mode</b></a> ·
+  <a href="https://www.youtube.com/watch?v=tMF52GScyvk">Pitch video</a> ·
   <a href="https://mainnet.eflume.xyz">Mainnet terminal</a> ·
   <a href="https://eflume.xyz">Website</a>
 </p>
