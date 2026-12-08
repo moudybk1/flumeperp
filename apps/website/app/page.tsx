@@ -233,22 +233,19 @@ export default function Home() {
                 </Callout>
                 <Callout
                   anchor={ME}
-                  title="TWAP and hedged pairs"
+                  title="Agentic strategies"
                   set="slice:1"
                   tags={[
                     [A, 'Short', 'Funding higher'],
                     [B, 'Long', 'Funding lower', 'tag--on'],
-                    [ME, 'One order', 'Matched slices', 'tag--below'],
+                    [ME, 'Agentic plan', 'Matched slices', 'tag--below'],
                   ]}
                 >
                   <p>
-                    Slice a large order over time, every slice routed. Or go long where funding is lower and short
-                    where it is higher, opened in matched slices.
+                    Plans on the Agentic page run on the server and keep trading after you close the tab. Agentic Trade
+                    scalps one market your way, Delta-neutral pairs a long with a short, TWAP slices a large order.
                   </p>
-                  <small>
-                    Before fees and price moves. Funding rates change every hour; a pair earns this only while the gap
-                    lasts.
-                  </small>
+                  <small>Strategies can lose money. The LLM only sizes or pauses Agentic Trade, never places an order.</small>
                 </Callout>
                 <Callout
                   anchor={GATE}
