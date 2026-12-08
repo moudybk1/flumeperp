@@ -1,9 +1,9 @@
 // Activity: every order, fill (including trades made outside Flume), routing decision and event.
 import { useState } from 'react';
-import { fmtDateTime, fmtPrice, fmtSize, fmtUsd, shortAddr, usePoll, VENUE_NAMES, type EventRow, type FillRow, type OrderRow, type RouteRow, type Venue } from '../api.ts';
+import { fmtDateTime, fmtPrice, fmtSize, fmtUsd, fmtUsdFine, shortAddr, usePoll, VENUE_NAMES, type EventRow, type FillRow, type OrderRow, type RouteRow, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Badge, Card, Tabs } from '../ui.tsx';
-import { RoutesTable, Table } from '../panels/activity.tsx';
+import { RoutesTable, Table, useSaved } from '../panels/activity.tsx';
 
 type Tab = 'orders' | 'fills' | 'routes' | 'events';
 
@@ -14,6 +14,7 @@ export function ActivityPage() {
   const fills = usePoll<FillRow[]>(tab === 'fills' ? '/fills?limit=100' : null, 10_000, bump) ?? [];
   const routes = usePoll<RouteRow[]>(tab === 'routes' ? '/routes?limit=100' : null, 10_000, bump) ?? [];
   const events = usePoll<EventRow[]>(tab === 'events' ? '/events?limit=100' : null, 10_000, bump) ?? [];
+  const saved = useSaved();
 
   return (
     <div className="page">
@@ -21,6 +22,19 @@ export function ActivityPage() {
         <h1>Activity</h1>
         <p>Routing decisions are Flume&apos;s proof: each keeps both venues&apos; all-in prices and the bps the order saved.</p>
       </header>
+      {saved && (
+        <div className="saved-strip">
+          <div>
+            <span>Saved by routing</span>
+            <b className="num">{fmtUsdFine(saved.usd)}</b>
+          </div>
+          <div>
+            <span>Orders sent to the cheaper venue</span>
+            <b className="num">{saved.orders}</b>
+          </div>
+          <p>Against the other venue&apos;s all-in price, fees included{saved.capped ? ', over your last 500 routed orders' : ''}.</p>
+        </div>
+      )}
       <Card className="card-flush">
         <Tabs
           label="History"
@@ -42,7 +56,7 @@ export function ActivityPage() {
                   <td className="num dim">{fmtDateTime(o.created_at)}</td>
                   <td>{o.source}</td>
                   <td>{VENUE_NAMES[o.venue]}</td>
-                  <td>{o.sym}-PERP</td>
+                  <td className="title">{o.sym}-PERP</td>
                   <td className={o.side === 'buy' ? 'up' : 'down'}>{o.side === 'buy' ? 'Buy' : 'Sell'}</td>
                   <td className="r num">{fmtSize(o.size)}</td>
                   <td>
@@ -66,7 +80,7 @@ export function ActivityPage() {
                   <td>
                     {VENUE_NAMES[f.venue]} {f.external ? <Badge>Outside Flume</Badge> : null}
                   </td>
-                  <td>{f.sym}-PERP</td>
+                  <td className="title">{f.sym}-PERP</td>
                   <td className={f.side === 'buy' ? 'up' : 'down'}>{f.side === 'buy' ? 'Buy' : 'Sell'}</td>
                   <td className="r num">{fmtSize(f.size)}</td>
                   <td className="r num">{fmtPrice(f.price, 2)}</td>
@@ -81,7 +95,7 @@ export function ActivityPage() {
               {events.map((e) => (
                 <tr key={e.id}>
                   <td className="num dim">{fmtDateTime(e.at)}</td>
-                  <td>{e.kind.replace(/_/g, ' ')}</td>
+                  <td className="title">{e.kind.replace(/_/g, ' ')}</td>
                   <td className="dim wrap">{eventLine(e)}</td>
                 </tr>
               ))}

@@ -79,6 +79,9 @@ function Book({ sym, step: g, tick }: { sym: string; step: number; tick: number 
   const bestAsk = m ? Math.min(...m.venues.filter((v) => view === 'both' || v.venue === view).map((v) => v.bestAsk ?? Infinity)) : NaN;
   const bestBid = m ? Math.max(...m.venues.filter((v) => view === 'both' || v.venue === view).map((v) => v.bestBid ?? -Infinity)) : NaN;
   const spread = Number.isFinite(bestAsk) && Number.isFinite(bestBid) ? bestAsk - bestBid : null;
+  const crossed = view === 'both' && spread !== null && spread < 0;
+  const askVenue = m?.venues.find((v) => v.bestAsk === bestAsk)?.venue;
+  const bidVenue = m?.venues.find((v) => v.bestBid === bestBid)?.venue;
   const stale = m?.venues.filter((v) => (view === 'both' || v.venue === view) && !v.live) ?? [];
 
   const row = (r: Row) => (
@@ -129,11 +132,18 @@ function Book({ sym, step: g, tick }: { sym: string; step: number; tick: number 
       ) : (
         <>
           <div className="book-side asks">{asks.map(row)}</div>
-          <div className="book-spread num" title={spread !== null && spread < 0 ? "One venue's best bid is above the other venue's best ask." : undefined}>
-            <span>Spread</span>
+          <div className={`book-spread num${crossed ? ' crossed' : ''}`}>
+            <span>{crossed ? 'Crossed' : 'Spread'}</span>
             <span>{spread === null ? '—' : spread.toFixed(decimalsOf(tick ?? 0.01))}</span>
             <span>{spread !== null && ref ? `${((spread / ref) * 100).toFixed(3)}%` : ''}</span>
           </div>
+          {crossed && (
+            // One venue bids above the other's ask: the two sides sit on different venues.
+            <p className="book-cross">
+              Buy {VENUE_NAMES[askVenue!]} <b className="num">{bestAsk.toFixed(decimalsOf(tick ?? 0.01))}</b> · sell {VENUE_NAMES[bidVenue!]}{' '}
+              <b className="num">{bestBid.toFixed(decimalsOf(tick ?? 0.01))}</b>
+            </p>
+          )}
           <div className="book-side bids">{bids.map(row)}</div>
           {stale.length > 0 && <p className="book-stale">{stale.map((v) => VENUE_NAMES[v.venue]).join(' and ')} data is stale.</p>}
         </>

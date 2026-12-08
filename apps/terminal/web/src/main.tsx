@@ -5,16 +5,17 @@ import './styles.css';
 import { StrictMode, useEffect, useRef, useState, type MouseEvent, type ToggleEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FlumeLogo } from './flume-logo.tsx';
-import { api, fmtUsd, shortAddr, VENUE_NAMES, type Me } from './api.ts';
+import { api, fmtUsd, fmtUsdFine, shortAddr, VENUE_NAMES, type Me } from './api.ts';
 import { AppProvider, useApp } from './store.tsx';
 import { useFlumeWallet, walletErrors, WalletProviders } from './wallet.ts';
 import { b58 } from './b58.ts';
-import { Chevron, ConfirmHost, confirmAction, ErrorBoundary, KILL_ASK } from './ui.tsx';
+import { Chevron, ConfirmHost, confirmAction, ErrorBoundary, KillButton, killAsk } from './ui.tsx';
 import { TradePage } from './pages/trade.tsx';
 import { AgenticPage } from './pages/agentic.tsx';
 import { VenuesPage } from './pages/venues.tsx';
 import { RiskPage } from './pages/risk.tsx';
 import { ActivityPage } from './pages/activity.tsx';
+import { useSaved } from './panels/activity.tsx';
 
 const PAGES = [
   { path: '/', label: 'Trade', desc: 'Chart, order book and ticket', page: TradePage },
@@ -25,7 +26,7 @@ const PAGES = [
 ];
 
 function Shell() {
-  const { path, go, account, config, me, markets, plans, toasts, toast } = useApp();
+  const { path, go, account, config, me, markets, plans, toasts, toast, dismiss } = useApp();
   const signIn = useSignIn();
   const page = PAGES.find((p) => p.path === path) ?? PAGES[0]!;
   const Page = page.page;
@@ -51,9 +52,10 @@ function Shell() {
   const feeds = markets?.[0]?.venues.map((v) => ({ venue: v.venue, live: markets.every((m) => m.venues.find((x) => x.venue === v.venue)?.live) })) ?? [];
   const live = config?.mode === 'live';
   const today = account ? account.day.equity - account.day.startEquity : 0;
+  const saved = useSaved();
   useEffect(() => {
-    if (page.path !== '/') document.title = `${page.label} | Flume`; // Trade titles itself by market
-  }, [page]);
+    if (page.path !== '/' && config) document.title = `${MODE_LABEL[config.mode]} · ${page.label} | Flume`; // Trade titles itself by market
+  }, [page, config]);
 
   // The other mode runs on its own server. Paper to live is the move that can cost money: confirm it first.
   const switchUrl = config?.switchUrl;
@@ -89,7 +91,7 @@ function Shell() {
 
   const [killing, setKilling] = useState(false);
   async function kill() {
-    if (!(await confirmAction(KILL_ASK))) return;
+    if (!(await confirmAction(killAsk(account, plans, config?.mode)))) return;
     setKilling(true);
     try {
       await api('/kill', {});
@@ -167,11 +169,14 @@ function Shell() {
                   {fmtUsd(Math.abs(today))}
                 </b>
               </span>
+              {saved && saved.orders > 0 && (
+                <span className="topbar-stat topbar-saved" title={`What routing to the cheaper venue saved on ${saved.orders} orders, against the other venue's all-in price`}>
+                  <small>Routing saved</small>
+                  <b className="num">{fmtUsdFine(saved.usd)}</b>
+                </span>
+              )}
               <span className="topbar-sep" aria-hidden="true" />
-              <button type="button" className="kill-btn" onClick={kill} disabled={!!killed || killing} title="Cancel every order and close every position on both venues" aria-label="Kill: cancel every order and close every position">
-                <StopIcon />
-                <span>Kill</span>
-              </button>
+              <KillButton onClick={kill} disabled={!!killed || killing} />
             </>
           )}
           {me?.wallet ? (
@@ -231,6 +236,11 @@ function Shell() {
                     today (UTC)
                   </span>
                 </div>
+                {saved && saved.orders > 0 && (
+                  <p className="drawer-saved">
+                    Routing saved <b className="num">{fmtUsdFine(saved.usd)}</b> on {saved.orders} {saved.orders === 1 ? 'order' : 'orders'}
+                  </p>
+                )}
                 <dl className="drawer-counts">
                   <div>
                     <dt>Positions</dt>
@@ -348,8 +358,11 @@ function Shell() {
 
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.tone ?? 'ok'}`} role="status">
-            {t.text}
+          <div key={t.id} className={`toast ${t.tone ?? 'ok'}`} role={t.tone === 'bad' ? 'alert' : 'status'}>
+            <span>{t.text}</span>
+            <button type="button" className="toast-x" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
+              <CloseIcon />
+            </button>
           </div>
         ))}
       </div>
@@ -437,7 +450,6 @@ const icon = (d: string) => () => (
     <path d={d} />
   </svg>
 );
-const StopIcon = icon('M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 8h4.5');
 const CheckIcon = icon('M3.25 8.5 6.5 11.5l6.25-7');
 const MenuIcon = icon('M2.75 4.25h10.5M2.75 8h10.5M2.75 11.75h10.5');
 const CloseIcon = icon('M4 4l8 8M12 4l-8 8');

@@ -3,7 +3,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { api, ApiError, fmtBps, fmtPrice, fmtSize, fmtUsd, midOfSym, usePoll, VENUE_NAMES, VENUES, type OrderRecord, type Route, type Side, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { confirmAction, Seg, Tabs, VenueDot } from '../ui.tsx';
+import { confirmAction, LevPicks, Seg, Tabs, VenueDot } from '../ui.tsx';
 
 export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: string; side: Side; onSide: (s: Side) => void; className: string; hidden?: boolean }) {
   const { markets, account, config, me, toast, refresh, go } = useApp();
@@ -13,7 +13,6 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   const [value, setValue] = useState('100');
   const [price, setPrice] = useState('');
   const [reduceOnly, setReduceOnly] = useState(false);
-  const [pct, setPct] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [lev, setLev] = useState<number | null>(null); // picked here, saved to the account a moment later
@@ -61,11 +60,11 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   const room = settings ? settings.maxPositionUsd - gross + (against ? 2 * Math.abs(against.size) * (against.mark ?? against.entryPrice) : 0) : Infinity;
   const maxOrder = settings ? settings.maxOrderUsd / (1 + settings.slippageBps / 10_000) : Infinity;
   const maxUsd = Math.max(0, Math.min(Math.max(0, freeUsd ?? 0) * leverage, maxOrder, room));
+  const pct = maxUsd > 0 && usd > 0 ? Math.min(100, Math.round((usd / maxUsd) * 100)) : 0; // follows the size, however it was set
   const position = account?.positions.find((p) => p.sym === sym)?.net ?? 0;
   const killed = account?.killed;
 
   function setFromPct(p: number) {
-    setPct(p);
     const u = (maxUsd * p) / 100;
     setValue(unit === 'usd' ? u.toFixed(2) : ref ? (u / ref).toPrecision(5) : '');
   }
@@ -131,6 +130,14 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
         ]}
         value={type}
         onChange={setType}
+        tools={
+          config && (
+            <span className={`mode-chip is-${config.mode}`} title={config.mode === 'live' ? 'Orders here trade real funds on your own venue accounts' : 'Simulated fills on the venues’ real books'}>
+              <i aria-hidden="true" />
+              {config.mode === 'live' ? 'Mainnet · real funds' : 'Paper'}
+            </span>
+          )
+        }
       />
       <div className="ticket">
         {killed && (
@@ -179,29 +186,10 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
         <div className="lev">
           <div className="kv">
             <span>Leverage</span>
-            <span className="dim">{lev !== null && lev !== saved ? 'Saving…' : 'Manual orders; plans set their own'}</span>
+            <span className="num">{leverage}x</span>
           </div>
-          <div className="pct">
-            <input
-              type="range"
-              min={1}
-              max={20}
-              step={1}
-              value={leverage}
-              style={{ '--p': `${((leverage - 1) / 19) * 100}%` } as CSSProperties}
-              onChange={(e) => setLev(Number(e.target.value))}
-              aria-label="Leverage"
-              aria-valuetext={`${leverage}x`}
-            />
-            <output className="num">{leverage}x</output>
-          </div>
-          <div className="lev-picks" role="group" aria-label="Leverage presets">
-            {[1, 2, 3, 5, 10, 20].map((n) => (
-              <button key={n} type="button" aria-pressed={n === leverage} onClick={() => setLev(n)}>
-                {n}x
-              </button>
-            ))}
-          </div>
+          <LevPicks value={leverage} onPick={setLev} />
+          <p className="hint">{lev !== null && lev !== saved ? 'Saving…' : 'For manual orders; each plan sets its own.'}</p>
         </div>
 
         <div className="kvs">
@@ -250,12 +238,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
               inputMode="decimal"
               autoComplete="off"
               value={value}
-              onChange={(e) => {
-                setValue(e.target.value);
-                const n = Number(e.target.value);
-                const u = unit === 'usd' ? n : ref ? n * ref : 0;
-                setPct(maxUsd > 0 && Number.isFinite(u) ? Math.min(100, Math.round((u / maxUsd) * 100)) : 0);
-              }}
+              onChange={(e) => setValue(e.target.value)}
             />
             <button type="button" className="unit-btn" onClick={switchUnit} title={`Enter the size in ${unit === 'usd' ? sym : 'USD'}`}>
               {unit === 'usd' ? 'USD' : sym}
@@ -274,7 +257,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
         </div>
 
         <button type="button" className={`submit ${side}`} disabled={busy || !valid || (type === 'limit' && !(limitPx > 0)) || signedOut || (!!killed && !reduceOnly)} onClick={send}>
-          {busy ? 'Sending…' : `${type === 'limit' ? 'Place limit ' : ''}${side === 'buy' ? 'Buy' : 'Sell'} ${sym}`}
+          {busy ? 'Sending…' : `${side === 'buy' ? 'Buy' : 'Sell'} ${sym}${type === 'limit' && limitPx > 0 ? ` · limit ${fmtPrice(limitPx)}` : ''}${config?.mode === 'live' ? ' · Mainnet' : ''}`}
         </button>
         {error && (
           <p className="error" role="alert">
@@ -317,7 +300,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
           </div>
           <div className="kv">
             <span>Slippage limit</span>
-            <span className="num">{type === 'limit' ? '—' : `${((account?.settings.slippageBps ?? 50) / 100).toFixed(2)}%`}</span>
+            <span className="num">{type === 'limit' ? '—' : `${account?.settings.slippageBps ?? 50} bps`}</span>
           </div>
         </div>
 
@@ -384,7 +367,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
             {config?.mode === 'paper' && (
               <button
                 type="button"
-                className="link-btn"
+                className="link-btn reset-link"
                 onClick={async () => {
                   const ok = await confirmAction({
                     tone: 'warn',

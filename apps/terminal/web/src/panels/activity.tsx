@@ -50,18 +50,26 @@ export function ActivityPanel({ className }: { className: string }) {
     refresh();
   }
   async function closeAll() {
-    // The same warning as a single Close, naming every plan that manages one of these positions.
+    // More than one position, or one a plan manages: say what goes before closing it all at market.
     const managed = [...new Set(legs.flatMap((l) => l.plans.map((p) => `${KIND[p.kind]} #${p.id}`)))];
+    const notional = legs.reduce((n, l) => n + Math.abs(l.size) * (l.mark ?? l.entryPrice), 0);
     if (
-      managed.length &&
+      (managed.length || legs.length > 1) &&
       !(await confirmAction({
         tone: 'warn',
         title: 'Close all positions?',
         body: (
-          <p>
-            <b>{managed.join(', ')}</b> {managed.length > 1 ? 'manage' : 'manages'} some of these positions. Closing them by hand takes them away
-            from the plans mid-run; the plans see them closed.
-          </p>
+          <>
+            <p>
+              Closes <b>{legs.length === 1 ? '1 position' : `${legs.length} positions`}</b> ({fmtUsd(notional)}) at market.
+            </p>
+            {managed.length > 0 && (
+              <p>
+                <b>{managed.join(', ')}</b> {managed.length > 1 ? 'manage' : 'manages'} some of them. Closing them by hand takes them away from
+                the plans mid-run; the plans see them closed.
+              </p>
+            )}
+          </>
         ),
         confirm: 'Close all',
       }))
@@ -97,7 +105,7 @@ export function ActivityPanel({ className }: { className: string }) {
       />
       <div className="pbody">
         {tab === 'positions' && (
-          <Table head={['Market', 'Venue', 'Side', 'Size', 'Value', 'Entry', 'Mark', 'PnL', 'Managed by', '']} right={[3, 4, 5, 6, 7, 9]} empty={legs.length ? null : 'No open positions.'}>
+          <Table className="pos-tbl" head={['Market', 'Venue', 'Side', 'Size', 'Value', 'Entry', 'Mark', 'PnL', 'Managed by', '']} right={[3, 4, 5, 6, 7, 9]} empty={legs.length ? null : 'No open positions.'}>
             {legs.map((l) => {
               const managed = l.plans.map((p) => `${KIND[p.kind]} #${p.id}`).join(', ');
               const manual = l.size - l.plans.reduce((n, p) => n + p.size, 0);
@@ -112,7 +120,7 @@ export function ActivityPanel({ className }: { className: string }) {
                 <td className="r num">{fmtUsd(l.mark === null ? null : Math.abs(l.size) * l.mark)}</td>
                 <td className="r num">{fmtPrice(l.entryPrice, 1)}</td>
                 <td className="r num">{fmtPrice(l.mark, 1)}</td>
-                <td className={`r num ${l.pnlUsd === null ? '' : l.pnlUsd >= 0 ? 'up' : 'down'}`}>{l.pnlUsd === null ? '—' : `${l.pnlUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(l.pnlUsd))}`}</td>
+                <td className={`r num pnl ${l.pnlUsd === null ? '' : l.pnlUsd >= 0 ? 'up' : 'down'}`}>{l.pnlUsd === null ? '—' : `${l.pnlUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(l.pnlUsd))}`}</td>
                 <td>
                   <span className="managed">
                     {l.plans.map((p) => (
@@ -138,7 +146,7 @@ export function ActivityPanel({ className }: { className: string }) {
             {orders.map((o) => (
               <tr key={o.venue + o.ref}>
                 <td className="num dim">{fmtTime(o.at)}</td>
-                <td>{o.sym}-PERP</td>
+                <td className="title">{o.sym}-PERP</td>
                 <td>
                   {VENUE_NAMES[o.venue]} {o.external && <span className="flume-badge">Outside Flume</span>}
                 </td>
@@ -170,7 +178,7 @@ export function ActivityPanel({ className }: { className: string }) {
             {fills.map((f) => (
               <tr key={f.id}>
                 <td className="num dim">{fmtTime(f.ts)}</td>
-                <td>{f.sym}-PERP</td>
+                <td className="title">{f.sym}-PERP</td>
                 <td>
                   {VENUE_NAMES[f.venue]} {f.external ? <span className="flume-badge">Outside Flume</span> : null}
                 </td>
@@ -189,7 +197,7 @@ export function ActivityPanel({ className }: { className: string }) {
             {running.map((p) => (
               <tr key={p.id}>
                 <td className="num dim">#{p.id}</td>
-                <td>{p.kind === 'twap' ? `TWAP ${p.input.side}` : p.kind === 'agent' ? `Agent · ${p.input.bias} bias` : `Pair · long ${VENUE_NAMES[p.input.longVenue as Venue]}`}</td>
+                <td className="title">{p.kind === 'twap' ? `TWAP ${p.input.side}` : p.kind === 'agent' ? `Agent · ${p.input.bias} bias` : `Pair · long ${VENUE_NAMES[p.input.longVenue as Venue]}`}</td>
                 <td>{p.sym}-PERP</td>
                 <td>{p.status}</td>
                 <td className="r num">
@@ -212,6 +220,27 @@ export function ActivityPanel({ className }: { className: string }) {
   );
 }
 
+/**
+ * What routing to the cheaper venue saved, in dollars, over the last 500 routed orders (the history's cap): each
+ * order's bps saved on its own notional. Orders sent to a named venue, or that the venue refused, count nothing.
+ */
+export function useSaved() {
+  const { me, bump } = useApp();
+  const routes = usePoll<RouteRow[]>(me ? '/routes?limit=500' : null, 30_000, bump);
+  if (!routes) return null;
+  let usd = 0;
+  let orders = 0;
+  for (const r of routes) {
+    if (r.status === 'rejected' || r.pinned || !r.chosen || !(Number(r.saved_bps) > 0)) continue;
+    const q = r.quotes.find((x) => x.venue === r.chosen);
+    const px = q?.effectivePrice ?? q?.avgPrice;
+    if (!px) continue;
+    usd += (r.saved_bps! / 10_000) * r.size * px;
+    orders++;
+  }
+  return { usd, orders, capped: routes.length >= 500 };
+}
+
 export function RoutesTable({ routes }: { routes: RouteRow[] }) {
   return (
     <Table
@@ -222,7 +251,7 @@ export function RoutesTable({ routes }: { routes: RouteRow[] }) {
       {routes.map((r) => (
         <tr key={r.id}>
           <td className="num dim">{fmtTime(r.at)}</td>
-          <td>{r.sym}-PERP</td>
+          <td className="title">{r.sym}-PERP</td>
           <td className={r.side === 'buy' ? 'up' : 'down'}>{r.side === 'buy' ? 'Buy' : 'Sell'}</td>
           <td className="r num">{fmtSize(r.size)}</td>
           <td>
@@ -254,9 +283,9 @@ export const labelCells = (head: string[], rows: ReactNode) =>
       : tr,
   );
 
-export function Table({ head, right, empty, children }: { head: string[]; right: number[]; empty: string | null; children: ReactNode }) {
+export function Table({ head, right, empty, children, className }: { head: string[]; right: number[]; empty: string | null; children: ReactNode; className?: string }) {
   return (
-    <table className="tbl">
+    <table className={`tbl${className ? ` ${className}` : ''}`}>
       <thead>
         <tr>
           {head.map((h, i) => (

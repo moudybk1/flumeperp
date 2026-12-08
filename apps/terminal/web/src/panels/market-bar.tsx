@@ -89,17 +89,36 @@ export function MarketBar({
       </div>
 
       {open && (
-        <div className="picker-pop" role="dialog" aria-label="Markets">
-          <MarketsTable
-            markets={markets}
-            selected={sym}
-            onPick={(s) => {
-              onSym(s);
-              setOpen(false);
-            }}
-          />
-          <FundingSpread markets={markets} />
-        </div>
+        <>
+          {/* Phones and tablets: a sheet over a scrim, one row per market. Desktop: the full table under the picker. */}
+          <div className="picker-scrim" aria-hidden="true" onClick={() => setOpen(false)} />
+          <div className="picker-pop" role="dialog" aria-label="Markets">
+            <div className="sheet-head">
+              <b>Markets</b>
+              <span className="muted">{VENUE_NAMES[venue]} prices</span>
+            </div>
+            <MarketsList
+              markets={markets}
+              venue={venue}
+              selected={sym}
+              onPick={(s) => {
+                onSym(s);
+                setOpen(false);
+              }}
+            />
+            <div className="picker-full">
+              <MarketsTable
+                markets={markets}
+                selected={sym}
+                onPick={(s) => {
+                  onSym(s);
+                  setOpen(false);
+                }}
+              />
+              <FundingSpread markets={markets} />
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
@@ -122,6 +141,34 @@ function Countdown() {
   }, []);
   const left = 3_600_000 - (now % 3_600_000); // both venues settle funding on the hour
   return <span className="dim countdown">{`${String(Math.floor(left / 60_000)).padStart(2, '0')}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, '0')}`}</span>;
+}
+
+/** The phone sheet's rows: market, its price and day's move on the venue the chart follows, and its funding. */
+function MarketsList({ markets, venue, selected, onPick }: { markets: MarketView[] | null; venue: Venue; selected: string; onPick: (s: string) => void }) {
+  if (!markets) return <p className="empty">Waiting for the venues&apos; market data…</p>;
+  return (
+    <ul className="mlist">
+      {markets.map((m) => {
+        const v = m.venues.find((x) => x.venue === venue);
+        const ch = change(v);
+        return (
+          <li key={m.sym}>
+            <button type="button" aria-pressed={m.sym === selected} onClick={() => onPick(m.sym)}>
+              <TokenIcon sym={m.sym} size={28} />
+              <span className="mlist-name">
+                <b>{m.sym}-PERP</b>
+                <small className={`num ${v?.fundingHourly == null ? '' : v.fundingHourly > 0 ? 'down' : 'up'}`}>{fmtFunding(v?.fundingHourly)} / h</small>
+              </span>
+              <span className="mlist-px">
+                <b className="num">{fmtPrice(v?.mark)}</b>
+                <small className={`num ${ch === null ? 'muted' : ch >= 0 ? 'up' : 'down'}`}>{fmtPct(ch)}</small>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 /** Every market on both venues: bid, ask, spread, taker fee, funding, data freshness. */

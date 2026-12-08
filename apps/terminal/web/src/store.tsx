@@ -15,6 +15,7 @@ type App = {
   search: string; // the query, e.g. ?new=agent: pages that keep a view in the URL read it here
   go: (to: string) => void;
   toast: (text: string, tone?: Toast['tone']) => void;
+  dismiss: (id: number) => void;
   toasts: Toast[];
   refresh: () => void;
   setMe: (m: Me | null) => void;
@@ -40,8 +41,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const toast = useCallback((text: string, tone: Toast['tone'] = 'ok') => {
     const id = ++seq.current;
     setToasts((t) => [...t.slice(-2), { id, text, tone }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'bad' ? 9_000 : 6_000);
+    // A refusal or a failed Kill stays until it is closed: it must not vanish unread.
+    if (tone !== 'bad') setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'warn' ? 9_000 : 6_000);
   }, []);
+  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
   const refresh = useCallback(() => {
     api<Account>('/account').then(setAccount, () => {});
     setBump((b) => b + 1);
@@ -174,8 +177,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ config, markets, account, plans, me, bump, path, search, go, toast, toasts, refresh, setMe, setAccount, reconnect }),
-    [config, markets, account, plans, me, bump, path, search, go, toast, toasts, refresh, reconnect],
+    () => ({ config, markets, account, plans, me, bump, path, search, go, toast, dismiss, toasts, refresh, setMe, setAccount, reconnect }),
+    [config, markets, account, plans, me, bump, path, search, go, toast, dismiss, toasts, refresh, reconnect],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

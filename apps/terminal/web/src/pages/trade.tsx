@@ -21,9 +21,9 @@ export function TradePage() {
   const [mobile, setMobile] = useState<'chart' | 'book' | 'trade'>('chart');
   useEffect(() => {
     if (!sym) return;
-    document.title = `${sym}-PERP | Flume`;
+    document.title = `${config?.mode === 'live' ? 'Mainnet' : 'Paper'} · ${sym}-PERP | Flume`;
     history.replaceState(null, '', `${location.pathname}?m=${sym}`);
-  }, [sym]);
+  }, [sym, config?.mode]);
 
   if (!sym) return null; // the config (and its markets) is still loading
   return (

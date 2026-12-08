@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { VENUE_NAMES, VENUE_SHORT, type Venue } from './api.ts';
+import { fmtUsd, VENUE_NAMES, VENUE_SHORT, type Account, type PlanView, type Venue } from './api.ts';
 
 export const Chevron = () => (
   <svg className="chev" viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -302,15 +302,55 @@ export function ConfirmHost() {
   );
 }
 
-/** The Kill's question, the same from the bar and from the Risk page. */
-export const KILL_ASK: ConfirmAsk = {
-  tone: 'danger',
-  title: 'Kill all trading?',
-  body: (
-    <p>
-      Cancels every open order and closes every position on Pacifica and Phoenix at market, stops every running plan, and
-      blocks new orders until you resume on the Risk page.
-    </p>
-  ),
-  confirm: 'Kill everything',
-};
+/** The Kill's question, the same from the bar and from the Risk page: what it closes, cancels and stops, and where. */
+export function killAsk(account: Account | null, plans: PlanView[], mode: 'paper' | 'live' | undefined): ConfirmAsk {
+  const legs = account?.positions.flatMap((p) => p.legs) ?? [];
+  const notional = legs.reduce((n, l) => n + Math.abs(l.size) * (l.mark ?? l.entryPrice), 0);
+  const orders = account?.venues.reduce((n, v) => n + v.orders.length, 0) ?? 0;
+  const running = plans.filter((p) => p.status !== 'done').length;
+  const n = (k: number, one: string) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const what = [legs.length && `closes ${n(legs.length, 'position')} (${fmtUsd(notional)}) at market`, orders && `cancels ${n(orders, 'open order')}`, running && `stops ${n(running, 'running plan')}`].filter(Boolean);
+  return {
+    tone: 'danger',
+    title: mode === 'live' ? 'Kill all trading on Mainnet?' : 'Kill all paper trading?',
+    body: (
+      <p>
+        {what.length ? (
+          <>
+            On Pacifica and Phoenix, it <b>{what.join(', ').replace(/, ([^,]*)$/, ' and $1')}</b>.
+          </>
+        ) : (
+          <>Nothing is open right now.</>
+        )}{' '}
+        New orders are then blocked until you resume on the Risk page.
+      </p>
+    ),
+    confirm: 'Kill everything',
+  };
+}
+
+/** Leverage presets, the same in the ticket and on the Risk page. */
+export const LEVERAGES = [1, 2, 3, 5, 10, 20];
+export function LevPicks({ value, onPick }: { value: number; onPick: (n: number) => void }) {
+  return (
+    <div className="lev-picks" role="group" aria-label="Leverage presets">
+      {LEVERAGES.map((n) => (
+        <button key={n} type="button" aria-pressed={n === value} onClick={() => onPick(n)}>
+          {n}x
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The Kill, the same in the top bar and on the Risk page. */
+export function KillButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" className="kill-btn" onClick={onClick} disabled={disabled} title="Cancel every order and close every position on both venues" aria-label="Kill: cancel every order and close every position">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 8h4.5" />
+      </svg>
+      <span>Kill</span>
+    </button>
+  );
+}

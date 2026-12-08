@@ -82,6 +82,15 @@ export function ChartPanel({
   want.current = `${venue}:${sym}`;
   const [error, setError] = useState<string | null>(null);
   const [down, setDown] = useState<string | null>(null);
+  // Touch screens: the chart's canvas takes every gesture, so a swipe on it would never scroll the page. A guard sits
+  // over the plot until a tap; a touch anywhere outside the chart puts it back.
+  const [armed, setArmed] = useState(true);
+  useEffect(() => {
+    if (armed) return;
+    const rearm = (e: PointerEvent) => !host.current?.contains(e.target as Node) && setArmed(true);
+    document.addEventListener('pointerdown', rearm);
+    return () => document.removeEventListener('pointerdown', rearm);
+  }, [armed]);
 
   useEffect(() => {
     let w: VelaWorkspace | undefined;
@@ -128,9 +137,14 @@ export function ChartPanel({
     <section className={`panel ${className}`} data-hidden={hidden} aria-label={`${sym} chart, ${VENUE_NAMES[venue]}`}>
       <div className="vela-host" ref={host}>
         {error && <p className="empty">The chart did not load ({error}). Reload the page.</p>}
+        {armed && (
+          <button type="button" className="chart-guard" onClick={() => setArmed(false)}>
+            <span>Tap to use the chart</span>
+          </button>
+        )}
         {down && !error && (
           <p className="notice warn chart-down" role="status" title={down}>
-            {VENUE_NAMES[venue]} candles unavailable right now. Retrying…
+            {VENUE_NAMES[venue]} chart history is delayed. Prices and the book are live; retrying…
           </p>
         )}
       </div>

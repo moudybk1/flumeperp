@@ -3,10 +3,10 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { api, ApiError, fmtDateTime, fmtUsd, type Account } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { Card, confirmAction, Field, KILL_ASK } from '../ui.tsx';
+import { Card, confirmAction, Field, KillButton, killAsk, LevPicks } from '../ui.tsx';
 
 export function RiskPage() {
-  const { account, config, me, toast, setAccount } = useApp();
+  const { account, config, me, plans, toast, setAccount } = useApp();
   const s = account?.settings;
   const [form, setForm] = useState({ maxOrderUsd: '', maxPositionUsd: '', dailyLossUsd: '', leverage: '', slippageBps: '' });
   const [error, setError] = useState<ApiError | null>(null);
@@ -57,7 +57,7 @@ export function RiskPage() {
   }
   const [killing, setKilling] = useState(false);
   async function kill() {
-    if (!(await confirmAction(KILL_ASK))) return;
+    if (!(await confirmAction(killAsk(account, plans, config?.mode)))) return;
     setKilling(true);
     try {
       await api('/kill', {});
@@ -137,9 +137,7 @@ export function RiskPage() {
               <b>Kill</b>
               <span className="muted">Cancels every order and closes every position on both venues, then stops new risk until you resume.</span>
             </div>
-            <button type="button" className="flume-btn flume-btn--kill" onClick={kill} disabled={!!killed || killing}>
-              Kill
-            </button>
+            <KillButton onClick={kill} disabled={!!killed || killing} />
           </div>
         </Card>
 
@@ -156,6 +154,7 @@ export function RiskPage() {
             </Field>
             <Field label="Leverage (1–20)" error={error?.field === 'leverage' ? error.message : null}>
               <input className="input num" inputMode="numeric" value={form.leverage} onChange={set('leverage')} />
+              <LevPicks value={Number(form.leverage)} onPick={(n) => setForm({ ...form, leverage: String(n) })} />
             </Field>
             <Field label="Market order slippage (bps)" hint="1 to 300" error={error?.field === 'slippageBps' ? error.message : null}>
               <input className="input num" inputMode="numeric" value={form.slippageBps} onChange={set('slippageBps')} />
