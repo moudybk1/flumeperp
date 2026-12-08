@@ -1145,6 +1145,13 @@ main,
   }
 }
 
+/* The three legal notes need about 1010px on one line: below that, stack them rather than orphan the last */
+@media (max-width: 1100px) {
+  .footer-legal {
+    flex-direction: column;
+  }
+}
+
 /* ── Small screens ─────────────────────────────────────────────────────── */
 
 @media (max-width: 760px) {
