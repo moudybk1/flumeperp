@@ -1,4 +1,4 @@
-import { Component, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { VENUE_NAMES, VENUE_SHORT, type Venue } from './api.ts';
 
 export const Chevron = () => (
@@ -226,3 +226,91 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
     </div>
   );
 }
+
+// ── Confirm: Flume's own dialog for a step that needs a yes, in place of the browser's confirm() ─────────────────
+export type ConfirmTone = 'danger' | 'warn' | 'live';
+type ConfirmAsk = { title: string; body: ReactNode; confirm: string; tone: ConfirmTone };
+let ask: ((c: ConfirmAsk) => Promise<boolean>) | null = null;
+
+/** Ask for a yes in a modal dialog. Resolves false on Cancel, Esc or a click beside it. */
+export const confirmAction = (c: ConfirmAsk): Promise<boolean> => (ask ? ask(c) : Promise.resolve(window.confirm(c.title)));
+
+const CONFIRM_ICON: Record<ConfirmTone, string> = {
+  danger: 'M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM8 5v3.25M8 10.5v.5',
+  warn: 'M8 2.25 14.25 13H1.75zM8 6.25v3M8 11v.5',
+  live: 'M4.75 5.75h8.5l-2.5-2.5M11.25 10.25h-8.5l2.5 2.5',
+};
+
+/** Mounted once: shows the dialog confirmAction() asks for. Cancel comes first, so it holds the focus on open. */
+export function ConfirmHost() {
+  const box = useRef<HTMLDialogElement>(null);
+  const [req, setReq] = useState<(ConfirmAsk & { resolve: (ok: boolean) => void }) | null>(null);
+  useEffect(() => {
+    ask = (c) =>
+      new Promise<boolean>((resolve) =>
+        setReq((prev) => {
+          prev?.resolve(false); // a second ask replaces the first
+          return { ...c, resolve };
+        }),
+      );
+    return () => {
+      ask = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (req && !box.current?.open) box.current?.showModal();
+  }, [req]);
+  const done = (ok: boolean) => {
+    req?.resolve(ok);
+    setReq(null);
+    box.current?.close();
+  };
+  return (
+    <dialog
+      ref={box}
+      className={`confirm tone-${req?.tone ?? 'warn'}`}
+      aria-labelledby="confirm-title"
+      aria-describedby="confirm-body"
+      onCancel={(e) => {
+        e.preventDefault();
+        done(false);
+      }}
+      onClick={(e) => e.target === e.currentTarget && done(false)}
+    >
+      {req && (
+        <div className="confirm-box">
+          <span className="confirm-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d={CONFIRM_ICON[req.tone]} />
+            </svg>
+          </span>
+          <h2 id="confirm-title">{req.title}</h2>
+          <div id="confirm-body" className="confirm-body">
+            {req.body}
+          </div>
+          <div className="confirm-actions">
+            <button type="button" className="confirm-cancel" onClick={() => done(false)}>
+              Cancel
+            </button>
+            <button type="button" className="confirm-ok" onClick={() => done(true)}>
+              {req.confirm}
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+/** The Kill's question, the same from the bar and from the Risk page. */
+export const KILL_ASK: ConfirmAsk = {
+  tone: 'danger',
+  title: 'Kill all trading?',
+  body: (
+    <p>
+      Cancels every open order and closes every position on Pacifica and Phoenix at market, stops every running plan, and
+      blocks new orders until you resume on the Risk page.
+    </p>
+  ),
+  confirm: 'Kill everything',
+};

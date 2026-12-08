@@ -2,7 +2,7 @@
 import { Children, cloneElement, isValidElement, useState, type ReactElement, type ReactNode } from 'react';
 import { api, fmtBps, fmtPrice, fmtSize, fmtTime, fmtUsd, usePoll, VENUE_NAMES, VENUES, type FillRow, type OrderRecord, type RouteRow, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { Market, Tabs } from '../ui.tsx';
+import { confirmAction, Market, Tabs } from '../ui.tsx';
 
 type Tab = 'positions' | 'orders' | 'fills' | 'routes' | 'plans';
 const Count = ({ n }: { n: number }) => <span className="count">{n}</span>;
@@ -22,7 +22,20 @@ export function ActivityPanel({ className }: { className: string }) {
 
   async function close(sym: string, venue?: Venue, managedBy?: string) {
     // A plan that still holds this position would find it gone mid-run: say so before closing it by hand.
-    if (managedBy && !confirm(`${managedBy} manages this position. Close it anyway? The plan will see it closed.`)) return;
+    if (
+      managedBy &&
+      !(await confirmAction({
+        tone: 'warn',
+        title: 'Close a position a plan manages?',
+        body: (
+          <p>
+            <b>{managedBy}</b> manages this position. Closing it by hand takes it away from the plan mid-run; the plan sees it closed.
+          </p>
+        ),
+        confirm: 'Close anyway',
+      }))
+    )
+      return;
     setBusy((n) => n + 1);
     try {
       const out = await api<OrderRecord[]>('/positions/close', { sym, venue });
@@ -36,10 +49,24 @@ export function ActivityPanel({ className }: { className: string }) {
     }
     refresh();
   }
-  function closeAll() {
+  async function closeAll() {
     // The same warning as a single Close, naming every plan that manages one of these positions.
     const managed = [...new Set(legs.flatMap((l) => l.plans.map((p) => `${KIND[p.kind]} #${p.id}`)))];
-    if (managed.length && !confirm(`${managed.join(', ')} ${managed.length > 1 ? 'manage' : 'manages'} some of these positions. Close all anyway? The plans will see them closed.`)) return;
+    if (
+      managed.length &&
+      !(await confirmAction({
+        tone: 'warn',
+        title: 'Close all positions?',
+        body: (
+          <p>
+            <b>{managed.join(', ')}</b> {managed.length > 1 ? 'manage' : 'manages'} some of these positions. Closing them by hand takes them away
+            from the plans mid-run; the plans see them closed.
+          </p>
+        ),
+        confirm: 'Close all',
+      }))
+    )
+      return;
     syms.forEach((s) => void close(s));
   }
 

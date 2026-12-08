@@ -3,7 +3,7 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { api, ApiError, fmtDateTime, fmtUsd, type Account } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { Card, Field } from '../ui.tsx';
+import { Card, confirmAction, Field, KILL_ASK } from '../ui.tsx';
 
 export function RiskPage() {
   const { account, config, me, toast, setAccount } = useApp();
@@ -24,7 +24,24 @@ export function RiskPage() {
   async function save() {
     // A daily limit at or under today's loss Kills at the next check (within seconds): say so first.
     const limit = Math.min(Number(form.dailyLossUsd), config?.caps.dailyLossUsd ?? Infinity);
-    if (day && day.lossUsd > 0 && !killed && limit <= day.lossUsd && !confirm(`Today's loss is already ${fmtUsd(day.lossUsd)}. A daily limit of ${fmtUsd(limit)} Kills trading within seconds: every order is cancelled and every position closed. Save it anyway?`)) return;
+    if (
+      day &&
+      day.lossUsd > 0 &&
+      !killed &&
+      limit <= day.lossUsd &&
+      !(await confirmAction({
+        tone: 'danger',
+        title: 'Save a limit under today’s loss?',
+        body: (
+          <p>
+            Today&apos;s loss is already <b>{fmtUsd(day.lossUsd)}</b>. A daily limit of <b>{fmtUsd(limit)}</b> Kills trading within seconds: every
+            order is cancelled and every position closed.
+          </p>
+        ),
+        confirm: 'Save anyway',
+      }))
+    )
+      return;
     setBusy(true);
     setError(null);
     try {
@@ -40,7 +57,7 @@ export function RiskPage() {
   }
   const [killing, setKilling] = useState(false);
   async function kill() {
-    if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
+    if (!(await confirmAction(KILL_ASK))) return;
     setKilling(true);
     try {
       await api('/kill', {});

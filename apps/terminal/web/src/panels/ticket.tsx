@@ -3,7 +3,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { api, ApiError, fmtBps, fmtPrice, fmtSize, fmtUsd, midOfSym, usePoll, VENUE_NAMES, VENUES, type OrderRecord, type Route, type Side, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { Seg, Tabs, VenueDot } from '../ui.tsx';
+import { confirmAction, Seg, Tabs, VenueDot } from '../ui.tsx';
 
 export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: string; side: Side; onSide: (s: Side) => void; className: string; hidden?: boolean }) {
   const { markets, account, config, me, toast, refresh, go } = useApp();
@@ -385,13 +385,23 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
               <button
                 type="button"
                 className="link-btn"
-                onClick={() =>
-                  confirm(`Reset paper balances? Your paper positions and orders are dropped and each venue goes back to ${fmtUsd(config.paperBalanceUsd)}.`) &&
-                  api('/paper/reset', {}).then(
-                    () => (toast(`Paper balances reset to ${fmtUsd(config.paperBalanceUsd)} on each venue.`), refresh()),
-                    (e: Error) => toast(e.message, 'bad'),
-                  )
-                }
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    tone: 'warn',
+                    title: 'Reset paper balances?',
+                    body: (
+                      <p>
+                        Your paper positions and orders are dropped and each venue goes back to <b>{fmtUsd(config.paperBalanceUsd)}</b>.
+                      </p>
+                    ),
+                    confirm: 'Reset balances',
+                  });
+                  if (ok)
+                    api('/paper/reset', {}).then(
+                      () => (toast(`Paper balances reset to ${fmtUsd(config.paperBalanceUsd)} on each venue.`), refresh()),
+                      (e: Error) => toast(e.message, 'bad'),
+                    );
+                }}
               >
                 Reset paper balances
               </button>

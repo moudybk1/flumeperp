@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, fmtUsd, shortAddr, usePoll, VENUE_NAMES, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { Badge, Card, Field } from '../ui.tsx';
+import { Badge, Card, confirmAction, Field } from '../ui.tsx';
 import { fromBase64, toBase64, useFlumeWallet } from '../wallet.ts';
 import { b58 } from '../b58.ts';
 
@@ -119,7 +119,18 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
     }
   }
   async function remove() {
-    if (!confirm('Remove the Pacifica key from Flume? Also delete the agent key on Pacifica.')) return;
+    const ok = await confirmAction({
+      tone: 'danger',
+      title: 'Remove the Pacifica key?',
+      body: (
+        <p>
+          Flume forgets the agent key and can no longer trade on Pacifica for you. The key itself stays valid until you also delete it on
+          Pacifica.
+        </p>
+      ),
+      confirm: 'Remove key',
+    });
+    if (!ok) return;
     try {
       await api('/venues/pacifica/key', undefined, 'DELETE');
       toast('Pacifica key removed. Delete the agent key on Pacifica too.', 'warn');

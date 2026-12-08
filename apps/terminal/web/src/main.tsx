@@ -9,7 +9,7 @@ import { api, fmtUsd, shortAddr, VENUE_NAMES, type Me } from './api.ts';
 import { AppProvider, useApp } from './store.tsx';
 import { useFlumeWallet, walletErrors, WalletProviders } from './wallet.ts';
 import { b58 } from './b58.ts';
-import { Chevron, ErrorBoundary } from './ui.tsx';
+import { Chevron, ConfirmHost, confirmAction, ErrorBoundary, KILL_ASK } from './ui.tsx';
 import { TradePage } from './pages/trade.tsx';
 import { AgenticPage } from './pages/agentic.tsx';
 import { VenuesPage } from './pages/venues.tsx';
@@ -57,9 +57,25 @@ function Shell() {
 
   // The other mode runs on its own server. Paper to live is the move that can cost money: confirm it first.
   const switchUrl = config?.switchUrl;
-  function switchMode(e: MouseEvent<HTMLAnchorElement>) {
-    if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) return e.preventDefault();
-    e.currentTarget.href = new URL(location.pathname + location.search, switchUrl!).href; // same page and market over there
+  async function switchMode(e: MouseEvent<HTMLAnchorElement>) {
+    const to = new URL(location.pathname + location.search, switchUrl!).href; // same page and market over there
+    e.currentTarget.href = to;
+    if (live) return; // to paper: nothing at stake, the link goes
+    e.preventDefault();
+    const ok = await confirmAction({
+      tone: 'live',
+      title: 'Switch to Mainnet?',
+      body: (
+        <>
+          <p>
+            Orders on mainnet trade <b>real funds</b> on your own Pacifica and Phoenix accounts. Flume never holds them.
+          </p>
+          <p>Your paper account stays here. You sign in to mainnet separately.</p>
+        </>
+      ),
+      confirm: 'Go to Mainnet',
+    });
+    if (ok) location.assign(to);
   }
   // The menu lives in the top layer: put it under its button each time it opens, inside the window.
   const modeBtn = useRef<HTMLButtonElement>(null);
@@ -73,7 +89,7 @@ function Shell() {
 
   const [killing, setKilling] = useState(false);
   async function kill() {
-    if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
+    if (!(await confirmAction(KILL_ASK))) return;
     setKilling(true);
     try {
       await api('/kill', {});
@@ -327,6 +343,8 @@ function Shell() {
         {me?.guest && <span>Guest account in this browser</span>}
         <span className="legal">Trading perps carries risk of loss.</span>
       </footer>
+
+      <ConfirmHost />
 
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
