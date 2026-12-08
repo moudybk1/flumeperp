@@ -302,3 +302,10 @@ test('Pacifica: only a signed request refused for its key revokes it; any other 
   }
 });
 
+import { txFee } from '../server/venues/phoenix-live.ts';
+test('Phoenix: the fee budgeted to empty the delegate is 5,000 lamports a signature plus priority on the unit limit', () => {
+  assert.equal(txFee(1, 0), 5_000n);
+  assert.equal(txFee(1, 1_000), 5_400n); // 1,000 µlamports × 400,000 units
+  assert.equal(txFee(2, 1_001), 10_401n); // rounded up
+});
+

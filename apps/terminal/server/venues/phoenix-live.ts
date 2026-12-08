@@ -70,6 +70,7 @@ export async function transferIx(from: string, to: string, lamports: bigint) {
   };
 }
 
+const CU_LIMIT = 400_000;
 /** A legacy transaction: compute budget (400,000 units, configured unit price) then the instructions. */
 export async function compileLegacy(feePayer: string, ixs: unknown[]) {
   const { rise, kit } = await sdk();
@@ -82,7 +83,7 @@ export async function compileLegacy(feePayer: string, ixs: unknown[]) {
     kit.createTransactionMessage({ version: 'legacy' }),
     (m: any) => kit.setTransactionMessageFeePayer(kit.address(feePayer), m),
     (m: any) => kit.setTransactionMessageLifetimeUsingBlockhash(bh, m),
-    (m: any) => kit.appendTransactionMessageInstructions([rise.buildSetComputeUnitLimitIx(400_000), cuPrice, ...ixs], m),
+    (m: any) => kit.appendTransactionMessageInstructions([rise.buildSetComputeUnitLimitIx(CU_LIMIT), cuPrice, ...ixs], m),
   );
   return kit.compileTransaction(msg);
 }
@@ -291,13 +292,22 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
   return client;
 }
 
+/**
+ * The fee of a transaction from compileLegacy, in lamports: 5,000 per signature plus the priority price on its
+ * compute unit limit.
+ */
+export const txFee = (signatures: number, microLamports = config.priorityMicroLamports) =>
+  5_000n * BigInt(signatures) + BigInt(Math.ceil((microLamports * CU_LIMIT) / 1_000_000));
+
 /** Return what is left on a delegate to the wallet (after a revoke), minus the fee. */
 export async function returnDelegateSol(delegateSecret: Uint8Array, wallet: string) {
   const { kit } = await sdk();
   const kp = await kit.createKeyPairFromBytes(delegateSecret);
   const addr = String(await kit.getAddressFromPublicKey(kp.publicKey));
-  const bal = BigInt(Math.floor((await solBalance(addr)) * LAMPORTS));
-  const fee = 10_000n + BigInt(Math.ceil((config.priorityMicroLamports * 400_000) / 1_000_000)); // base fee + priority
+  const { value } = await (await rpc()).getBalance(kit.address(addr)).send(limit());
+  const bal = BigInt(value);
+  // The exact fee, so the balance ends at 0: Solana refuses a transfer that leaves a balance under rent-exempt.
+  const fee = txFee(1); // the delegate alone signs and pays
   if (bal <= fee) return null;
   const tx = await compileLegacy(addr, [await transferIx(addr, wallet, bal - fee)]);
   return sendAndConfirm(await kit.signTransaction([kp], tx));

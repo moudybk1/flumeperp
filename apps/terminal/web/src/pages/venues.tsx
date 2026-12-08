@@ -202,8 +202,13 @@ function PhoenixConnect({ wallet, onDone, toast }: { wallet: string; onDone: () 
     try {
       const built = await api<{ transaction: string; delegate: string }>('/venues/phoenix/delegate', { revoke });
       const signed = await w.signTransaction(fromBase64(built.transaction), wallet);
-      await api('/venues/phoenix/delegate/submit', { transaction: toBase64(signed) });
-      toast(revoke ? 'Phoenix delegation revoked.' : `Phoenix delegation active (${shortAddr(built.delegate)}).`);
+      const done = await api<{ solReturned?: boolean }>('/venues/phoenix/delegate/submit', { transaction: toBase64(signed) });
+      toast(
+        !revoke ? `Phoenix delegation active (${shortAddr(built.delegate)}).`
+        : done.solReturned === false ? "Phoenix delegation revoked. The delegate's SOL did not come back: it stays with the delegate, which Flume keeps and uses again if you delegate."
+        : 'Phoenix delegation revoked.',
+        done.solReturned === false ? 'bad' : undefined,
+      );
       setN((x) => x + 1);
       onDone();
     } catch (e) {

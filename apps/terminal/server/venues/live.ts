@@ -220,18 +220,22 @@ export const live = {
       await s.connectVenue('phoenix');
       return { signature, delegate: p.delegate, status: 'active' };
     }
-    // Revoke: the wallet is its own position authority again; return the delegate's SOL, drop the key.
+    // Revoke: the wallet is its own position authority again; return the delegate's SOL, drop the key. A key whose SOL
+    // did not come back is kept (revoked): dropping it would strand the SOL, and revoking again retries the return.
+    let kept = false;
     if (r) {
       try {
         await returnDelegateSol(unseal(r), s.user.wallet);
       } catch (e) {
+        kept = true;
         event(s.user.id, 'delegate_sol_not_returned', { error: (e as Error).message });
       }
     }
-    run("delete from venue_keys where user_id = ? and venue = 'phoenix'", s.user.id);
+    if (kept) run("update venue_keys set status = 'revoked' where user_id = ? and venue = 'phoenix'", s.user.id);
+    else run("delete from venue_keys where user_id = ? and venue = 'phoenix'", s.user.id);
     event(s.user.id, 'delegation_revoked', { delegate: p.delegate, signature });
     await s.connectVenue('phoenix');
-    return { signature, delegate: p.delegate, status: 'revoked' };
+    return { signature, delegate: p.delegate, status: 'revoked', solReturned: !kept };
   },
 };
 
