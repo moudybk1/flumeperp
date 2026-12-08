@@ -12,15 +12,20 @@ import { midOfSym } from '../api.ts';
 
 export function TradePage() {
   const { markets, config } = useApp();
-  const [sym, setSym] = useState(() => new URLSearchParams(location.search).get('m')?.toUpperCase() || 'SOL');
+  const [pick, setSym] = useState(() => new URLSearchParams(location.search).get('m')?.toUpperCase() ?? '');
+  // ?m= is only a wish: a market this server does not list falls back to its first one.
+  const syms = config?.markets ?? [];
+  const sym = syms.includes(pick) ? pick : (syms[0] ?? '');
   const [venue, setVenue] = useState<Venue>('pacifica');
   const [side, setSide] = useState<Side>('buy');
   const [mobile, setMobile] = useState<'chart' | 'book' | 'trade'>('chart');
   useEffect(() => {
+    if (!sym) return;
     document.title = `${sym}-PERP | Flume`;
     history.replaceState(null, '', `${location.pathname}?m=${sym}`);
   }, [sym]);
 
+  if (!sym) return null; // the config (and its markets) is still loading
   return (
     <div className="workspace">
       <MarketBar sym={sym} venue={venue} onSym={setSym} onVenue={setVenue} markets={markets} />
@@ -35,7 +40,7 @@ export function TradePage() {
         className="area-chart"
         sym={sym}
         venue={venue}
-        markets={config?.markets ?? ['SOL', 'BTC', 'ETH']}
+        markets={syms}
         onPick={(v, s) => {
           setVenue(v);
           setSym(s);
