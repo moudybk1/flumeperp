@@ -82,6 +82,18 @@ const sliceTooSmall = (usd: number) => new RiskError(`Each slice would be $${usd
 /** USD floored to a whole number of `lot` base units at `price`, as the venues floor an order's size. */
 const onLot = (usd: number, price: number, lot: number) => (lot > 0 && price > 0 ? Math.floor(usd / price / lot + 1e-9) * lot * price : usd);
 
+/**
+ * One scalp's size: the governor's share of the size, capped so its stop loses at most what is left of the session's
+ * loss limit, floored to the lot. `short` says what put it under the minimum order: the loss limit left ends the
+ * session; the governor's cut (it may only shrink the size or pause) only skips the entry.
+ */
+export function scalpSize(o: { sizeUsd: number; sizeMult: number; lossLeftUsd: number; riskPerUnit: number; price: number; lot: number }) {
+  const byLoss = onLot((o.lossLeftUsd / o.riskPerUnit) * o.price, o.price, o.lot);
+  const notional = Math.min(onLot(o.sizeUsd * o.sizeMult, o.price, o.lot), byLoss);
+  const short = notional >= MIN_SLICE_USD ? null : byLoss < MIN_SLICE_USD ? ('loss' as const) : ('size' as const);
+  return { notional, short };
+}
+
 /** Plans for one session: start, cancel, run every second, follow the session's fills. */
 export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
   const uid = s.user.id;
@@ -462,11 +474,15 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       return save(r.id, st, status());
     }
     // One scalp may lose at most what is left of the session's loss limit.
-    const left = input.lossLimitUsd + Math.min(0, pnl);
-    const notional = Math.min(input.sizeUsd * st.sizeMult, (left / (Math.abs(m - ex.sl) + fees)) * m);
-    if (notional < 10) {
+    const lot = Math.max(0, ...(input.venue === 'auto' ? VENUES : [input.venue]).map((v) => feed(v).lot(input.sym) ?? 0));
+    const { notional, short } = scalpSize({ sizeUsd: input.sizeUsd, sizeMult: st.sizeMult, lossLeftUsd: input.lossLimitUsd + Math.min(0, pnl), riskPerUnit: Math.abs(m - ex.sl) + fees, price: m, lot });
+    if (short === 'loss') {
       say('The loss limit left is too small for another scalp.');
       return save(r.id, st, 'done', 'stop_loss');
+    }
+    if (short === 'size') {
+      say(`${sig.why}, but skipped: ${st.sizeMult.toFixed(2)}× of $${input.sizeUsd.toFixed(2)} is $${notional.toFixed(2)} on the venue's lot, under the $${MIN_SLICE_USD} minimum order. Waiting for the next signal.`);
+      return save(r.id, st, status());
     }
     const side: Side = input.bias === 'long' ? 'buy' : 'sell';
     try {

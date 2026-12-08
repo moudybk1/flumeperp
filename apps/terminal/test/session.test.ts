@@ -142,3 +142,14 @@ test('TWAP: the $10 minimum counts after the slice is floored to the lot', async
   }
 });
 
+const { scalpSize } = await import('../server/engine/plans.ts');
+
+test('agent size: a governor cut under the minimum only skips the entry; a loss limit too small for one ends the session', () => {
+  const base = { sizeUsd: 15, sizeMult: 1, lossLeftUsd: 100, riskPerUnit: 1, price: 100, lot: 0 };
+  assert.deepEqual(scalpSize(base), { notional: 15, short: null });
+  assert.equal(scalpSize({ ...base, sizeMult: 0.5 }).short, 'size', '$15 at 0.5× is $7.50: wait, do not stop');
+  assert.equal(scalpSize({ ...base, lossLeftUsd: 0.05 }).short, 'loss', 'a stop 1 away with $0.05 left allows $5');
+  assert.deepEqual(scalpSize({ ...base, lot: 0.13 }), { notional: 13, short: null }, '$15 on a $13 lot is one lot');
+  assert.equal(scalpSize({ ...base, lot: 0.2 }).short, 'size', '$15 on a $20 lot is nothing: wait');
+});
+
