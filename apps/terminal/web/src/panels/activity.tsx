@@ -156,8 +156,10 @@ export function ActivityPanel({ className }: { className: string }) {
                 <td>{p.status}</td>
                 <td className="r num">
                   {p.kind === 'agent' ? `${p.state.scalps} scalps` : `${p.state.slicesDone}/${p.input.slices}`}
+                  {p.kind === 'twap' && ` · ${fmtUsd(p.state.sentUsd)} sent`}
                 </td>
-                <td className={`r num ${(p.state.pnlUsd ?? 0) >= 0 ? 'up' : 'down'}`}>{p.kind === 'twap' ? fmtUsd(p.state.sentUsd) : fmtUsd(p.state.pnlUsd)}</td>
+                {/* A TWAP only builds a position: what it sent is progress, not PnL. */}
+                <td className={`r num ${p.kind === 'twap' ? 'dim' : (p.state.pnlUsd ?? 0) >= 0 ? 'up' : 'down'}`}>{p.kind === 'twap' ? '—' : fmtUsd(p.state.pnlUsd)}</td>
                 <td className="r">
                   <button type="button" className="mini-btn" onClick={() => go('/agentic')}>
                     Open
