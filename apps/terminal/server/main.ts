@@ -31,6 +31,13 @@ async function sessionFor(id: Identity): Promise<{ s: Session; p: Plans }> {
   if (!p) plans.set(id.uid, (p = plansFor(s, feedOf)));
   return { s, p };
 }
+// Paper guests idle ten minutes, with nothing open, stop ticking; their next request restores them.
+setInterval(() => {
+  for (const uid of sessions.evict(10 * 60_000, (s) => !!plans.get(s.user.id)?.hasRunning())) {
+    plans.get(uid)?.stop();
+    plans.delete(uid);
+  }
+}, 60_000).unref();
 
 const publicConfig = {
   mode: config.mode,

@@ -188,3 +188,17 @@ test('pair PnL counts what was closed: after the close it equals what the paper 
   }
 });
 
+test('guest sessions: one idle with nothing open is dropped and comes back from the database; a position keeps it', async () => {
+  const { s } = await open();
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  assert.ok(!sessions.evict(0, () => false).includes(s.user.id), 'a position keeps the session');
+  await s.close('SOL');
+  const equity = s.equity();
+  assert.ok(!sessions.evict(0, (x) => x === s).includes(s.user.id), 'a running plan keeps it');
+  assert.ok(sessions.evict(0, () => false).includes(s.user.id));
+  assert.equal(sessions.get(s.user.id), undefined);
+  const back = await sessions.open(s.user);
+  assert.notEqual(back, s);
+  assert.ok(Math.abs(back.equity() - equity) < 1e-9, 'the paper balances come back');
+});
+

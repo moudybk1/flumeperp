@@ -62,8 +62,10 @@ const TICK_MS = config.mode === 'live' ? 5_000 : 3_000;
 export function createSessions(feeds: MarketFeed[]) {
   const sessions = new Map<number, Session>();
   const feed = (v: Venue) => feeds.find((f) => f.venue === v)!;
+  const usedAt = new Map<number, number>();
 
   async function open(user: { id: number; wallet: string }) {
+    usedAt.set(user.id, Date.now());
     let s = sessions.get(user.id);
     if (!s) {
       s = new Session(user, feed);
@@ -73,7 +75,24 @@ export function createSessions(feeds: MarketFeed[]) {
     await s.ready; // a second request that arrives while the venues are still connecting waits for them too
     return s;
   }
-  return { open, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
+  /**
+   * Drop guest sessions unused for `idleMs` that nobody watches and that hold nothing (no plan, position or resting
+   * order), so a public paper server does not tick every past visitor forever. The next request restores one from
+   * the database. Returns the user ids dropped.
+   */
+  function evict(idleMs: number, busy: (s: Session) => boolean) {
+    const out: number[] = [];
+    for (const [uid, s] of sessions) {
+      if (!s.user.wallet.startsWith('guest:') || s.watchers() || Date.now() - (usedAt.get(uid) ?? 0) < idleMs || busy(s)) continue;
+      if (s.venuesView().some((v) => v.positions.length || v.orders.length)) continue;
+      s.stop();
+      sessions.delete(uid);
+      usedAt.delete(uid);
+      out.push(uid);
+    }
+    return out;
+  }
+  return { open, evict, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
 }
 
 export class Session {
@@ -163,6 +182,10 @@ export class Session {
   subscribe(p: Push) {
     this.pushers.add(p);
     return () => this.pushers.delete(p);
+  }
+  /** Open streams on this session. */
+  watchers() {
+    return this.pushers.size;
   }
   push(eventName: string, data: unknown) {
     for (const p of this.pushers) p(eventName, data);
