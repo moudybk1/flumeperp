@@ -25,7 +25,7 @@ const PAGES = [
 ];
 
 function Shell() {
-  const { path, go, account, config, me, markets, toasts, toast } = useApp();
+  const { path, go, account, config, me, markets, plans, toasts, toast } = useApp();
   const signIn = useSignIn();
   const page = PAGES.find((p) => p.path === path) ?? PAGES[0]!;
   const Page = page.page;
@@ -38,6 +38,16 @@ function Shell() {
   // Phones and tablets: the pages live in a drawer (a modal <dialog>) opened from the menu button.
   const drawer = useRef<HTMLDialogElement>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const legs = account?.positions.reduce((n, p) => n + p.legs.length, 0) ?? 0;
+  const openOrders = account?.venues.reduce((n, v) => n + v.orders.length, 0) ?? 0;
+  const runningPlans = plans.filter((p) => p.status !== 'done').length;
+  const unconnected = account?.venues.filter((v) => v.state !== 'connected').length ?? 0;
+  /** A page's live state, on its menu line: plans running, trading stopped, a venue still to connect. */
+  const badge = (to: string): { text: string; tone: string } | null =>
+    to === '/agentic' && runningPlans ? { text: `${runningPlans} running`, tone: 'ok' }
+    : to === '/risk' && killed ? { text: 'Stopped', tone: 'bad' }
+    : to === '/venues' && live && unconnected ? { text: 'Connect', tone: 'warn' }
+    : null;
   const feeds = markets?.[0]?.venues.map((v) => ({ venue: v.venue, live: markets.every((m) => m.venues.find((x) => x.venue === v.venue)?.live) })) ?? [];
   const live = config?.mode === 'live';
   const today = account ? account.day.equity - account.day.startEquity : 0;
@@ -187,9 +197,67 @@ function Shell() {
               <CloseIcon />
             </button>
           </div>
+
+          <section className="drawer-acct" aria-label="Account">
+            <div className="drawer-who">
+              <span className="drawer-avatar" aria-hidden="true">
+                <WalletIcon />
+              </span>
+              <span>
+                <b className={me?.wallet ? 'num' : undefined}>{me?.wallet ? shortAddr(me.wallet) : me?.guest ? 'Guest account' : 'Not signed in'}</b>
+                <small>{live ? 'Mainnet: your own venue accounts' : 'Paper: live books, simulated fills'}</small>
+              </span>
+            </div>
+            {account ? (
+              <>
+                <div className="drawer-equity">
+                  <span>Equity</span>
+                  <b className="num">{fmtUsd(account.equityUsd)}</b>
+                  <span className={today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}>
+                    <span className="num">
+                      {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}
+                      {fmtUsd(Math.abs(today))}
+                    </span>{' '}
+                    today (UTC)
+                  </span>
+                </div>
+                <dl className="drawer-counts">
+                  <div>
+                    <dt>Positions</dt>
+                    <dd className="num">{legs}</dd>
+                  </div>
+                  <div>
+                    <dt>Open orders</dt>
+                    <dd className="num">{openOrders}</dd>
+                  </div>
+                  <div>
+                    <dt>Plans running</dt>
+                    <dd className="num">{runningPlans}</dd>
+                  </div>
+                </dl>
+              </>
+            ) : (
+              !me?.wallet && (
+                <button
+                  type="button"
+                  className="flume-btn flume-btn--primary drawer-signin"
+                  onClick={() => {
+                    drawer.current?.close(); // the wallet's own dialog cannot open behind a modal one
+                    signIn.start();
+                  }}
+                >
+                  <WalletIcon />
+                  Sign in with your wallet
+                </button>
+              )
+            )}
+          </section>
+
           <nav className="drawer-nav" aria-label="Terminal">
+            <p className="drawer-label">Pages</p>
             {PAGES.map((p) => {
               const Icon = PAGE_ICON[p.path]!;
+              const b = badge(p.path);
               return (
                 <a
                   key={p.path}
@@ -207,32 +275,33 @@ function Shell() {
                     <b>{p.label}</b>
                     <small>{p.desc}</small>
                   </span>
+                  {b && <span className={`drawer-badge ${b.tone}`}>{b.text}</span>}
                 </a>
               );
             })}
           </nav>
-          <div className="drawer-foot">
-            {account && (
-              <div className="drawer-acct">
-                <span>{live ? 'Mainnet account' : 'Paper account'}</span>
-                <b className="num">{fmtUsd(account.equityUsd)}</b>
-                <span className={today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}>
-                  <span className="num">
-                    {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}
-                    {fmtUsd(Math.abs(today))}
-                  </span>{' '}
-                  today (UTC)
-                </span>
-              </div>
-            )}
-            <div className="drawer-feeds">
-              {feeds.map((f) => (
-                <span key={f.venue} className={`feed${f.live ? ' live' : ''}`}>
-                  <i aria-hidden="true" />
-                  {VENUE_NAMES[f.venue]} {f.live ? 'live' : 'stale'}
-                </span>
-              ))}
-            </div>
+
+          <nav className="drawer-links" aria-label="Elsewhere">
+            <p className="drawer-label">Links</p>
+            {[
+              { href: 'https://eflume.xyz', label: 'Flume website' },
+              ...(config?.venues ?? []).map((v) => ({ href: v.appUrl, label: v.name })),
+              { href: 'https://github.com/moudybk1/flumeperp', label: 'Source on GitHub' },
+            ].map((l) => (
+              <a key={l.href} href={l.href} target="_blank" rel="noreferrer">
+                {l.label}
+                <ExternalIcon />
+              </a>
+            ))}
+          </nav>
+
+          <div className="drawer-feeds">
+            {feeds.map((f) => (
+              <span key={f.venue} className={`feed${f.live ? ' live' : ''}`}>
+                <i aria-hidden="true" />
+                {VENUE_NAMES[f.venue]} {f.live ? 'live' : 'stale'}
+              </span>
+            ))}
           </div>
         </div>
       </dialog>

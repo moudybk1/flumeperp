@@ -19,6 +19,7 @@ export type Config = {
   slippageBps: number;
   caps: { orderUsd: number; positionUsd: number; dailyLossUsd: number };
   builder: { pacifica: string | null; pacificaFeeBps: number; phoenix: boolean };
+  venues: { id: Venue; name: string; appUrl: string }[];
 };
 export type Me = { wallet: string | null; guest: boolean; mode: 'paper' | 'live' };
 export type Side = 'buy' | 'sell';

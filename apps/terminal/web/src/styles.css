@@ -277,26 +277,49 @@ html:has(.nav-drawer[open]) { overflow: hidden; }
 .drawer-body { display: flex; flex-direction: column; height: 100%; overflow-y: auto; }
 .drawer-head { display: flex; align-items: center; gap: 10px; flex: none; height: var(--header-h); padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); }
 .drawer-close { display: grid; place-items: center; width: 32px; height: 32px; margin-left: auto; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--flume-text-secondary); cursor: pointer; }
-.drawer-nav { display: grid; gap: 4px; padding: 14px 10px; }
-.drawer-nav a { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border-radius: var(--radius-md); color: var(--flume-text); text-decoration: none; transition: background var(--ease-fast); }
+/* Account first: who is signed in, equity and today, and what is open right now. */
+.drawer-acct { display: grid; gap: 14px; margin: 14px 14px 4px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: linear-gradient(180deg, var(--raised), var(--ground)); }
+.drawer-who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.drawer-avatar { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--flume-accent-soft); color: var(--flume-accent); box-shadow: inset 0 0 0 1px var(--flume-accent-border); }
+.drawer-avatar svg { width: 17px; height: 17px; }
+.drawer-who > span:last-child { display: grid; gap: 2px; min-width: 0; }
+.drawer-who b { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-who small { color: var(--flume-text-muted); font-size: 12px; }
+.drawer-equity { display: grid; gap: 4px; }
+.drawer-equity > span:first-child { color: var(--flume-text-muted); font-size: 12px; }
+.drawer-equity b { font-size: 26px; font-weight: 600; line-height: 1.1; letter-spacing: -0.01em; }
+.drawer-equity > span:last-child { color: var(--flume-text-secondary); font-size: 12px; }
+.drawer-equity > span.up { color: var(--flume-ok); }
+.drawer-equity > span.down { color: var(--flume-danger); }
+.drawer-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.drawer-counts div { display: grid; gap: 3px; padding-left: 12px; border-left: 1px solid var(--line); }
+.drawer-counts div:first-child { padding-left: 0; border-left: 0; }
+.drawer-counts dt { color: var(--flume-text-muted); font-size: 11px; white-space: nowrap; }
+.drawer-counts dd { margin: 0; font-size: 16px; font-weight: 600; }
+.drawer-signin { width: 100%; height: 40px; gap: 8px; }
+.drawer-signin svg { width: 16px; height: 16px; }
+.drawer-label { margin: 0; padding: 0 12px 6px; color: var(--flume-text-muted); font-size: 12px; font-weight: 500; }
+.drawer-nav { display: grid; gap: 2px; padding: 14px 10px 6px; }
+.drawer-nav a { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-radius: var(--radius-md); color: var(--flume-text); text-decoration: none; transition: background var(--ease-fast); }
 .drawer-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 10px; background: var(--ground); color: var(--flume-text-secondary); transition: background var(--ease-fast), border-color var(--ease-fast), color var(--ease-fast); }
 .drawer-icon svg { width: 18px; height: 18px; }
-.drawer-text { display: grid; gap: 2px; min-width: 0; }
+.drawer-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
 .drawer-text b { font-size: 15px; font-weight: 600; }
 .drawer-text small { color: var(--flume-text-muted); font-size: 12px; line-height: 1.35; }
+.drawer-badge { flex: none; padding: 3px 8px; border-radius: var(--radius-pill); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.drawer-badge.ok { background: var(--flume-ok-soft); color: var(--flume-ok); }
+.drawer-badge.bad { background: var(--flume-danger-soft); color: #FCA5A5; }
+.drawer-badge.warn { background: var(--flume-warn-soft); color: var(--flume-warn); }
 .drawer-nav a:hover { background: var(--flume-surface-hover); }
 .drawer-nav a:hover .drawer-icon { border-color: var(--line-strong); color: var(--flume-text); }
 .drawer-nav a[aria-current='page'] { background: var(--raised); }
 .drawer-nav a[aria-current='page'] .drawer-icon { border-color: var(--flume-accent-border); background: var(--flume-accent-soft); color: var(--flume-accent); }
-.drawer-nav a:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--flume-accent); }
-.drawer-foot { display: grid; gap: 14px; margin-top: auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
-.drawer-acct { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--ground); }
-.drawer-acct > span:first-child { color: var(--flume-text-muted); font-size: 12px; }
-.drawer-acct b { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
-.drawer-acct > span:last-child { color: var(--flume-text-secondary); font-size: 12px; }
-.drawer-acct > span.up { color: var(--flume-ok); }
-.drawer-acct > span.down { color: var(--flume-danger); }
-.drawer-feeds { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0 4px; color: var(--flume-text-muted); font-size: 12px; }
+.drawer-nav a:focus-visible, .drawer-links a:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--flume-accent); }
+.drawer-links { display: grid; gap: 2px; margin: 4px 10px 0; padding: 12px 0 6px; border-top: 1px solid var(--line); }
+.drawer-links a { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 12px; border-radius: var(--radius-md); color: var(--flume-text-secondary); font-size: 14px; text-decoration: none; transition: background var(--ease-fast), color var(--ease-fast); }
+.drawer-links a svg { width: 14px; height: 14px; color: var(--flume-text-muted); }
+.drawer-links a:hover { background: var(--flume-surface-hover); color: var(--flume-text); }
+.drawer-feeds { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: auto; padding: 14px 22px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); color: var(--flume-text-muted); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .nav-drawer, .nav-drawer::backdrop { transition: none; } }
 
 .topbar-right { display: flex; align-items: center; gap: 16px; white-space: nowrap; flex: none; }
