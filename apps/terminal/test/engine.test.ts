@@ -309,3 +309,18 @@ test('Phoenix: the fee budgeted to empty the delegate is 5,000 lamports a signat
   assert.equal(txFee(2, 1_001), 10_401n); // rounded up
 });
 
+test('paper reduce-only: resting closes fill only what the position holds when they fill; the rest is cancelled', async () => {
+  const book = { bids: [{ price: 99, size: 10 }], asks: [{ price: 101, size: 10 }], at: Date.now() };
+  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), candles: async () => [], trades: async () => [] } as any;
+  const acct = newPaperVenue(1000);
+  const c = paperClient('pacifica', feed, acct, () => {});
+  await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'market', slippageBps: 300, clientId: 'open' });
+  for (let i = 0; i < 5; i++) await c.place({ sym: 'SOL', side: 'sell', size: 1, type: 'limit', price: 102, postOnly: true, reduceOnly: true, slippageBps: 50, clientId: `close${i}` });
+  assert.equal(c.state()!.orders.length, 5);
+  book.bids = [{ price: 103, size: 10 }]; // the book trades through all five
+  await c.connect();
+  await new Promise((r) => setTimeout(r, 600));
+  c.close();
+  assert.deepEqual(acct.positions, [], 'flat, not 4 SOL short');
+  assert.equal(c.state()!.orders.length, 0);
+});

@@ -74,14 +74,17 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
     for (const cb of listeners) cb(f);
   }
 
-  // Resting post-only orders fill at their own price once the real book trades through them.
+  // Resting post-only orders fill at their own price once the real book trades through them. A reduce-only one fills
+  // only what the position still holds then, and the rest is cancelled: it never opens the other side.
   function crossCheck() {
     for (const o of [...orders]) {
       const b = feed.book(o.sym);
       const crossed = o.side === 'buy' ? (b?.asks[0]?.price ?? Infinity) <= o.price : (b?.bids[0]?.price ?? -Infinity) >= o.price;
       if (!crossed) continue;
       orders = orders.filter((x) => x !== o);
-      fill(o.sym, o.side, o.size, o.price, feed.fees(o.sym)?.makerBps ?? 0, 'maker', o.ref);
+      const pos = acct.positions.find((p) => p.sym === o.sym)?.size ?? 0;
+      const size = !o.reduceOnly ? o.size : (o.side === 'buy' ? pos < 0 : pos > 0) ? Math.min(o.size, Math.abs(pos)) : 0;
+      if (size > 0) fill(o.sym, o.side, size, o.price, feed.fees(o.sym)?.makerBps ?? 0, 'maker', o.ref);
     }
   }
 
