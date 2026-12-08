@@ -117,6 +117,8 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
   const settled = (st: { closeSentAt: number | null }, now: number) => st.closeSentAt !== null && now - st.closeSentAt >= 8_000;
   const stuck = (id: number, what: string) => alert(uid, 'close_stuck', `${what} has not closed after four tries. Flume keeps trying every 30 s; check the venues.`, { id });
   const running = () => all<PlanRow>("select * from plans where user_id = ? and status != 'done'", uid);
+  /** An order of this plan whose outcome is not in yet: on its way, unknown, or taken without a fill so far. Two minutes bound a Phoenix transaction. */
+  const inDoubt = (id: number) => !!get("select 1 from orders where user_id = ? and plan_id = ? and status in ('sending', 'sent', 'unknown') and created_at > ?", uid, id, Date.now() - 120_000);
 
   // A plan's fills are read back from the journal (orders.plan_id), so nothing is lost when a fill
   // lands while its order is still being placed, and a restart counts them again.
@@ -261,6 +263,17 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
         alert(uid, 'leg_lost', `Pair ${r.id} (${input.sym}): the ${NAMES[lost.venue]} leg is gone from the venue. Closing the other leg.`, { id: r.id });
       } else if (p <= -input.stopLossUsd) startClose(st, 'stop_loss');
       else if (input.takeProfitUsd > 0 && p >= input.takeProfitUsd) startClose(st, 'take_profit');
+      else if (Math.abs(open(long) + open(short)) * st.refPrice >= MIN_SLICE_USD && !inDoubt(r.id)) {
+        // One leg filled less than the other (an order the venue took but never filled): top it up; after three
+        // failures close the pair. Not while an order's outcome is in doubt: its fill may still land.
+        const key = open(long) + open(short) > 0 ? 'short' : 'long';
+        await sendLeg(r, st, key, Math.abs(open(long) + open(short)), false);
+        recountPair(r.id, st);
+        if (st.legs[key].failures >= 3) {
+          startClose(st, 'leg_failed');
+          alert(uid, 'leg_failed', `Pair ${r.id} (${input.sym}): the ${NAMES[st.legs[key].venue]} leg did not fill to match the other. Closing both legs.`, { id: r.id });
+        }
+      }
       st.nextAt = now + 5_000;
       return save(r.id, st, (st.phase as PairState['phase']) === 'closing' ? 'closing' : undefined);
     }

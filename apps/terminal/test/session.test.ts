@@ -12,7 +12,7 @@ process.env.FLUME_MODE = 'paper';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'flume-test-'));
 const { createSessions } = await import('../server/engine/session.ts');
 const { plansFor } = await import('../server/engine/plans.ts');
-const { userByWallet } = await import('../server/db.ts');
+const { run, userByWallet } = await import('../server/db.ts');
 const { VenueError } = await import('../server/venues/types.ts');
 
 const market = { bid: 99.9, ask: 100.1, live: true, at: () => Date.now() };
@@ -207,4 +207,24 @@ test('Kill and a paper reset mark resting orders cancelled in the journal (QA #1
   const b = await rest();
   await s.resetPaper();
   assert.equal(status(b.id), 'cancelled');
+});
+
+test('pairs: a leg the venue took but never filled is topped up once the pair opens (QA #4)', async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  const c = s.clients.get('phoenix')!;
+  const place = c.place;
+  c.place = async (r) => ({ ref: r.clientId, status: 'sent' }); // accepted, never filled
+  const v = p.startPair({ sym: 'SOL', longVenue: 'pacifica', shortVenue: 'phoenix', notionalUsd: 120, slices: 1, intervalSec: 2, stopLossUsd: 50, takeProfitUsd: 0 });
+  const plan = () => p.list().find((x) => x.id === v.id)!;
+  await until(() => plan().state.slicesDone === 1, 5_000);
+  c.place = place;
+  // Two minutes on: the short order is no longer in doubt, and the pair opened (after 30 s) with that leg empty.
+  run('update orders set created_at = created_at - 120000 where plan_id = ?', v.id);
+  run("update plans set state = json_set(state, '$.sentAt', ?) where id = ?", Date.now() - 31_000, v.id);
+  const sizes = () => [...s.clients.values()].map((x) => +(x.state()!.positions[0]?.size ?? 0).toFixed(9));
+  await until(() => sizes()[1] === -1.2, 10_000);
+  assert.deepEqual(sizes(), [1.2, -1.2]);
+  assert.equal(plan().status, 'open');
+  p.stop();
 });
