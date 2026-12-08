@@ -1044,6 +1044,7 @@ main,
 
 .cta-steps h3 {
   display: flex;
+  flex-wrap: wrap; /* in a narrow column the tag drops under the title instead of squeezing it */
   align-items: center;
   gap: 10px;
   margin: 0 0 8px;
