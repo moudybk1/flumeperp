@@ -1172,6 +1172,15 @@ main,
     margin-top: 0;
   }
 
+  /* Without the story (no script, reduced motion) a scene is one column: its headline comes before its callouts */
+  :root:not(.story-on) .scene-foot:has(+ .callouts) {
+    grid-row: 1;
+  }
+
+  :root:not(.story-on) .callouts {
+    grid-row: 2;
+  }
+
   .terminal-tabs {
     display: none;
   }
