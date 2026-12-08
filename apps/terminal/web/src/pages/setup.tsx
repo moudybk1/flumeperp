@@ -636,7 +636,7 @@ function ReadPanel({ sym, read, price, meaning }: { sym: string; read: Insight |
   );
 }
 
-/** D1, H4 and H1 side by side: the trend, how far the price sits from its 20 EMA, and which way that EMA is moving. */
+/** D1, H4 and H1 side by side: the trend, how far the last closed bar sits from its 20 EMA (the agent's input, not the live price), and which way that EMA is moving. */
 function TrendTable({ read }: { read: Insight }) {
   const rows = (['d1', 'h4', 'h1'] as const).map((k) => ({ k, t: read[k], f: read.frames[k] }));
   const top = Math.max(0.5, ...rows.map((r) => Math.abs(r.f.distPct)));
@@ -646,7 +646,7 @@ function TrendTable({ read }: { read: Insight }) {
         <tr>
           <th>Chart</th>
           <th>Trend</th>
-          <th>Price against its 20 EMA</th>
+          <th>Last close vs 20 EMA</th>
           <th className="r">EMA over 5 bars</th>
         </tr>
       </thead>
