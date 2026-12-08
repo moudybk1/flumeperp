@@ -1,6 +1,6 @@
 // Venue connections for live mode (05-API §A.11): the Pacifica agent key and builder approval, the
-// Phoenix delegate (appointed and revoked by a wallet-signed transaction Flume builds and checks byte
-// for byte), and the factory that turns a stored, sealed key into a live venue client.
+// Phoenix delegate (appointed and revoked by a wallet-signed transaction Flume builds and checks
+// instruction by instruction), and the factory that turns a stored, sealed key into a live venue client.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { config } from '../config.ts';
 import { b58decode, b58encode, keypairFromSeed, openParts, parseSecret, sealParts, verifyEd25519 } from '../crypto.ts';
@@ -10,7 +10,7 @@ import type { Venue } from '../engine/router.ts';
 import { setLiveFactory, type Session } from '../engine/session.ts';
 import type { MarketFeed } from './feed.ts';
 import { pacificaLive, pacificaPost, pacificaRead, probeAgent, signedMessage } from './pacifica-live.ts';
-import { compileLegacy, hasAccount, phoenixClient, phoenixLive, positionAuthority, returnDelegateSol, sdk, sendAndConfirm, solBalance, transferIx } from './phoenix-live.ts';
+import { compileLegacy, hasAccount, phoenixClient, phoenixLive, positionAuthority, returnDelegateSol, sameIntent, sdk, sendAndConfirm, solBalance, transferIx } from './phoenix-live.ts';
 import { VenueError } from './types.ts';
 
 export class LiveError extends Error {
@@ -189,7 +189,7 @@ export const live = {
     }
   },
 
-  /** Check the wallet-signed transaction byte for byte against what Flume built, then land it. */
+  /** Check the wallet-signed transaction against what Flume built (wallet-added checks and fees allowed), then land it. */
   async delegateSubmit(s: Session, transaction: unknown) {
     const p = delegationPending.get(s.user.id);
     if (!p || p.expires < Date.now()) throw new LiveError(400, 'expired', 'That request expired. Try again.');
@@ -201,7 +201,7 @@ export const live = {
     } catch {
       throw new LiveError(400, 'bad_transaction', 'The returned transaction cannot be read.');
     }
-    if (Buffer.compare(Buffer.from(tx.messageBytes), Buffer.from(p.messageBytes)) !== 0) {
+    if (!(await sameIntent(p.messageBytes, new Uint8Array(tx.messageBytes)))) {
       throw new LiveError(400, 'changed', 'The wallet returned a different transaction from the one Flume built. Nothing was sent.');
     }
     const sig = tx.signatures?.[s.user.wallet];

@@ -88,6 +88,31 @@ export async function compileLegacy(feePayer: string, ixs: unknown[]) {
   return kit.compileTransaction(msg);
 }
 
+// Wallets may add these to a transaction they sign (Phantom adds Lighthouse assertions and may set its own
+// priority fee): they only check or price the transaction, so they are left out when comparing intent.
+const WALLET_ADDED = new Set(['ComputeBudget111111111111111111111111111111', 'L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95']);
+
+/** True when a wallet-returned message pays from the same fee payer and runs Flume's instructions unchanged, in order. */
+export async function sameIntent(built: Uint8Array, returned: Uint8Array) {
+  const { kit } = await sdk();
+  const dec = kit.getCompiledTransactionMessageDecoder();
+  const intent = (bytes: Uint8Array) => {
+    const m = dec.decode(bytes);
+    if (m.addressTableLookups?.length) return null; // accounts not in the message: cannot be compared here
+    const at = (i: number) => m.staticAccounts[i];
+    const ixs = m.instructions
+      .filter((ix: any) => !WALLET_ADDED.has(at(ix.programAddressIndex)))
+      .map((ix: any) => [at(ix.programAddressIndex), ...(ix.accountIndices ?? []).map(at), Buffer.from(ix.data ?? []).toString('hex')].join(' '));
+    return [at(0), ...ixs].join('\n');
+  };
+  try {
+    const a = intent(built);
+    return a !== null && a === intent(returned);
+  } catch {
+    return false;
+  }
+}
+
 /** Send a fully signed transaction and wait (up to 45 s) for confirmation. */
 export async function sendAndConfirm(signed: any) {
   const { kit } = await sdk();
