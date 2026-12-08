@@ -44,7 +44,10 @@ export async function api<T>(path: string, body?: unknown, method?: string): Pro
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     if (data?.error === 'unauthorized' && path !== '/me') sessionLost.listener?.(); // /me is how the app asks
-    throw new ApiError(data?.message ?? `The server answered ${res.status}. Try again.`, data?.field, res.status);
+    const message = data?.message ?? `The server answered ${res.status}. Try again.`;
+    // No JSON means the proxy answered (a 502/504) or the server died mid-request: not a refusal, so not an ApiError.
+    // A caller that sent an order then treats the outcome as unknown.
+    throw data ? new ApiError(message, data.field, res.status) : new Error(message);
   }
   return data as T;
 }

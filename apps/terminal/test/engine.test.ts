@@ -421,3 +421,17 @@ test('paper reduce-only: resting closes fill only what the position holds when t
   assert.deepEqual(acct.positions, [], 'flat, not 4 SOL short');
   assert.equal(c.state()!.orders.length, 0);
 });
+
+import { api, ApiError } from '../web/src/api.ts';
+
+test('web api: a failure without Flume\'s JSON (a proxy 502) is not a refusal; Flume\'s own error is', async () => {
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response('<html>502 Bad Gateway</html>', { status: 502 })) as typeof fetch;
+    await assert.rejects(api('/orders', {}), (e) => !(e instanceof ApiError));
+    globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'Too small', field: 'size' }), { status: 400 })) as typeof fetch;
+    await assert.rejects(api('/orders', {}), (e) => e instanceof ApiError && e.field === 'size');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
