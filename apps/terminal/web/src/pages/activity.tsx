@@ -1,6 +1,6 @@
 // Activity: every order, fill (including trades made outside Flume), routing decision and event.
 import { useState } from 'react';
-import { fmtDateTime, fmtPrice, fmtSize, fmtUsd, usePoll, VENUE_NAMES, type EventRow, type FillRow, type OrderRow, type RouteRow } from '../api.ts';
+import { fmtDateTime, fmtPrice, fmtSize, fmtUsd, shortAddr, usePoll, VENUE_NAMES, type EventRow, type FillRow, type OrderRow, type RouteRow, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Badge, Card, Tabs } from '../ui.tsx';
 import { RoutesTable, Table } from '../panels/activity.tsx';
@@ -82,7 +82,7 @@ export function ActivityPage() {
                 <tr key={e.id}>
                   <td className="num dim">{fmtDateTime(e.at)}</td>
                   <td>{e.kind.replace(/_/g, ' ')}</td>
-                  <td className="num dim wrap">{JSON.stringify(e.detail)}</td>
+                  <td className="dim wrap">{eventLine(e)}</td>
                 </tr>
               ))}
             </Table>
@@ -91,4 +91,44 @@ export function ActivityPage() {
       </Card>
     </div>
   );
+}
+
+const SOURCE: Record<string, string> = { manual: 'Manual', twap: 'TWAP', pair: 'Pair', agent: 'Agent', kill: 'Kill' };
+
+/** One readable line per event. Alerts (Kill, venue down, lost leg, stuck close) carry their own sentence. */
+function eventLine({ kind, detail }: EventRow): string {
+  const d = detail as Record<string, any>;
+  if (typeof d.text === 'string') return d.text;
+  const venue = VENUE_NAMES[d.venue as Venue] ?? d.venue;
+  switch (kind) {
+    case 'order':
+      return `${SOURCE[d.source] ?? d.source} ${d.side} ${fmtSize(d.size)} ${d.sym} on ${venue}: ${d.status}${d.error ? `. ${d.error}` : '.'}`;
+    case 'resumed':
+      return 'Trading resumed.';
+    case 'loss_warning':
+      return `Today's loss reached ${fmtUsd(d.lossUsd)} of the ${fmtUsd(d.limitUsd)} daily limit.`;
+    case 'plan_ended':
+      return `Plan #${d.id} ended: ${String(d.outcome).replace(/_/g, ' ')}.`;
+    case 'pair_opened':
+      return `Pair #${d.id} opened on ${d.sym}: long ${VENUE_NAMES[d.longVenue as Venue]}, short ${VENUE_NAMES[d.shortVenue as Venue]}, ${fmtUsd(d.notionalUsd)}.`;
+    case 'signed_in':
+      return `Signed in as ${shortAddr(d.wallet)}.`;
+    case 'signed_out':
+      return 'Signed out.';
+    case 'venue_key_added':
+      return `${venue} agent key added (${shortAddr(d.pubkey)}).`;
+    case 'venue_key_removed':
+      return `${venue} agent key removed.`;
+    case 'venue_key_refused':
+      return `${venue} refused the agent key: ${d.reason}`;
+    case 'builder_approved':
+      return `Builder fee approved on Pacifica, up to ${(Number(d.maxFeeRate) * 10_000).toFixed(1)} bps.`;
+    case 'delegation_signed':
+      return `Phoenix delegate appointed (${shortAddr(d.delegate)}).`;
+    case 'delegation_revoked':
+      return `Phoenix delegation revoked (${shortAddr(d.delegate)}).`;
+    case 'delegate_sol_not_returned':
+      return `The Phoenix delegate's SOL was not returned: ${d.error}`;
+  }
+  return Object.entries(d).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') || '—';
 }
