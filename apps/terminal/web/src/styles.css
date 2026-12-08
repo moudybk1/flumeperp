@@ -756,27 +756,31 @@ a.mode-item:focus-visible { box-shadow: inset 0 0 0 1px var(--flume-accent); }
 .area-ticket { grid-area: ticket; }
 .area-bottom { grid-area: bottom; }
 
-/* Market header: picker well, venue switch, mark price, then stats split by hairlines */
-.marketbar { position: relative; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 0 16px 0 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; container-type: inline-size; }
-.picker { display: inline-flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px 0 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--ground); cursor: pointer; flex: none; transition: background 150ms, border-color 150ms; }
-.picker:hover, .picker[aria-expanded='true'] { background: var(--raised); border-color: var(--line-strong); }
-.picker b { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+/* Market header: picker, mark price over its day's move, the stats, the venue switch at the far end */
+.marketbar { position: relative; z-index: 5; display: flex; align-items: center; padding: 0 10px 0 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; container-type: inline-size; }
+.picker { display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 10px 0 8px; border: 1px solid transparent; border-radius: var(--radius-md); background: none; color: var(--flume-text); cursor: pointer; flex: none; transition: background 150ms, border-color 150ms; }
+.picker:hover, .picker[aria-expanded='true'] { background: var(--raised); border-color: var(--line); }
+.picker b { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
 .token { display: block; flex: none; border-radius: 50%; }
 .mkt { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
-.lastpx { font-size: 22px; font-weight: 600; flex: none; min-width: 84px; padding-left: 4px; }
-.pxline { display: contents; } /* desktop: the price is one more item in the bar's row */
-.pxchange { display: none; }
-.stats { display: flex; min-width: 0; }
-.stat { display: grid; gap: 2px; padding: 0 20px; border-left: 1px solid var(--line); white-space: nowrap; cursor: default; }
+.venue-pick { order: 1; flex: none; margin-left: auto; }
+.venue-pick button { height: 26px; padding: 0 10px; font-size: 12px; }
+.pxline { display: grid; gap: 2px; flex: none; min-width: 124px; margin-left: 10px; padding: 0 28px 0 20px; border-left: 1px solid var(--line); }
+.lastpx { font-size: 20px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; }
+.pxchange { font-size: 12px; font-weight: 500; }
+.stats { display: flex; gap: 28px; min-width: 0; padding-right: 20px; }
+.stat { display: grid; gap: 3px; white-space: nowrap; cursor: default; }
+.stat:nth-child(2) { display: none; } /* the day's move sits under the price */
+.countdown { margin-left: 4px; }
 /* Desktop: the stats that do not fit the bar drop out, least needed first (BTC's widths, with room to spare):
-   Oracle (1), Open interest (4), 24h volume (3), 24h change (2). Funding and its countdown always stay. */
+   Oracle (1), Open interest (4), 24h volume (3). Funding and its countdown always stay. */
 @media (min-width: 1024px) {
-  @container (max-width: 1180px) { .stat:nth-child(1) { display: none; } }
-  @container (max-width: 1070px) { .stat:nth-child(4) { display: none; } }
-  @container (max-width: 955px) { .stat:nth-child(3) { display: none; } }
-  @container (max-width: 845px) { .stat:nth-child(2) { display: none; } }
+  @container (max-width: 950px) { .stat:nth-child(1) { display: none; } }
+  @container (max-width: 850px) { .stat:nth-child(4) { display: none; } }
+  @container (max-width: 750px) { .stat:nth-child(3) { display: none; } }
 }
-.stat > span:first-child { color: var(--flume-text-muted); font-size: 12px; }
+.stat > span:first-child { width: fit-content; color: var(--flume-text-muted); font-size: 11.5px; }
+@media (hover: hover) { .stat > span:first-child { text-decoration: underline dotted var(--line-strong); text-underline-offset: 3px; } } /* the tooltip holds the other venue's figure */
 .stat > span:last-child { font-size: 13px; font-weight: 500; }
 .picker-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: min(780px, calc(100vw - 16px)); max-height: 70vh; overflow: auto; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--raised); box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55); }
 .marketbar:has(.picker-pop) { z-index: 16; } /* open: above the sticky mobile tabs (15), under the top bar (19, 20) */
@@ -911,15 +915,15 @@ a.mode-item:focus-visible { box-shadow: inset 0 0 0 1px var(--flume-accent); }
   .picker { grid-area: 1 / 1 / 2 / 3; justify-self: start; height: 40px; } /* the top line spans the card: picker left, */
   .picker b { font-size: 15px; white-space: nowrap; }
   .venue-pick { grid-area: 1 / 1 / 2 / 3; justify-self: end; } /* venue right, whatever the figures below need */
-  .pxline { grid-area: 2 / 1; display: grid; align-content: center; justify-items: start; gap: 8px; min-width: 0; }
+  .pxline { grid-area: 2 / 1; align-content: center; justify-items: start; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
   .stats { grid-area: 2 / 2; }
   .lastpx { min-width: 0; padding-left: 2px; font-size: clamp(22px, 6.6vw, 30px); line-height: 1; letter-spacing: -0.02em; } /* BTC's eight digits fit at 360px */
   .pxchange { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
   .pxchange.up { background: var(--flume-ok-soft); }
   .pxchange.down { background: var(--flume-danger-soft); }
-  .stats { display: grid; gap: 5px; min-width: 168px; padding-left: 12px; border-left: 1px solid var(--line); }
-  .stat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0; border-left: 0; }
-  .stat:nth-child(2), .stat-more { display: none; }
+  .stats { display: grid; gap: 5px; min-width: 168px; padding: 0 0 0 12px; border-left: 1px solid var(--line); }
+  .stat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .stat-more { display: none; }
   .stat > span:first-child { font-size: 11px; }
   .stat > span:last-child { font-size: 12px; text-align: right; }
   .stat .countdown { margin-left: 4px; }

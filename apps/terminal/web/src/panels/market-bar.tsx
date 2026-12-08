@@ -51,7 +51,7 @@ export function MarketBar({
       <Seg label="Venue for chart and stats" className="venue-pick" options={VENUES.map((x) => ({ id: x, label: VENUE_NAMES[x] }))} value={venue} onChange={onVenue} />
       {/* Desktop: the price sits in the bar's row. Phones: the price and its day's move under it, the stats beside. */}
       <div className="pxline">
-        <span className={`lastpx num ${ch === null ? '' : ch >= 0 ? 'up' : 'down'}`} title={`${VENUE_NAMES[venue]} mark price`}>
+        <span className="lastpx num" title={`${VENUE_NAMES[venue]} mark price`}>
           {fmtPrice(v?.mark)}
         </span>
         {v?.mark && v.prevDay ? (
