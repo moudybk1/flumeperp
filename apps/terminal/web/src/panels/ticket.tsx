@@ -50,7 +50,16 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
     const t = setTimeout(() => api('/settings', { leverage: lev }).catch((e: Error) => (toast(e.message, 'bad'), setLev(null))), 350);
     return () => clearTimeout(t);
   }, [lev, saved, toast]);
-  const maxUsd = Math.max(0, freeUsd ?? 0) * leverage;
+  // The % slider stops where the gate would: free margin at this leverage, the max per order (less the slippage, since
+  // an order is valued at its average price), and the room under the max position, gross across both venues. An order
+  // against the target venue's leg closes that leg first.
+  const settings = account?.settings;
+  const legs = account?.positions.find((p) => p.sym === sym)?.legs ?? [];
+  const gross = legs.reduce((n, l) => n + Math.abs(l.size) * (l.mark ?? l.entryPrice), 0);
+  const against = legs.find((l) => l.venue === target && (side === 'buy' ? l.size < 0 : l.size > 0));
+  const room = settings ? settings.maxPositionUsd - gross + (against ? 2 * Math.abs(against.size) * (against.mark ?? against.entryPrice) : 0) : Infinity;
+  const maxOrder = settings ? settings.maxOrderUsd / (1 + settings.slippageBps / 10_000) : Infinity;
+  const maxUsd = Math.max(0, Math.min(Math.max(0, freeUsd ?? 0) * leverage, maxOrder, room));
   const position = account?.positions.find((p) => p.sym === sym)?.net ?? 0;
   const killed = account?.killed;
 
