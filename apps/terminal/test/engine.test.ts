@@ -252,3 +252,11 @@ test('smart money: a Nansen perp-screener row, its lean, and the rule read that 
   assert.match(ruleRead('SOL', t, 'bullish', sm), /lines up on all three\. Smart money leans long, with 75% of its open notional long\.$/);
   assert.doesNotMatch(ruleRead('SOL', t, 'bullish'), /Smart money/);
 });
+
+test("a dead feed's last mid does not set the price limit (QA #1)", () => {
+  // Pacifica's feed died with SOL at 150; Phoenix is live at 140. Closing a long on Phoenix must still fill there.
+  const books = [book('pacifica', 149.9, [[150.1, 5]], 4, false), book('phoenix', 139.9, [[140.1, 5]], 3.5)];
+  const r = route('SOL', 'sell', 1, books, 150);
+  assert.equal(r.chosen, 'phoenix');
+  close(r.limit!, 140 * (1 - 0.015));
+});
