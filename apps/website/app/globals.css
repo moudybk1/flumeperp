@@ -189,27 +189,11 @@ p {
   box-shadow: inset 0 0 0 1px var(--ink);
 }
 
-/* Coming soon: an outlined tag; inside a chip it is one more outlined segment */
-.soon {
-  flex: none;
-  padding: 3px 6px;
-  box-shadow: inset 0 0 0 1px currentColor;
-  font: 600 10px/1.2 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.chip > .soon {
-  padding: 6px 8px;
-  background: none;
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--ink);
-  font: inherit;
-}
-
-.card-no .soon {
-  margin-left: auto;
+/* Paper and mainnet side by side */
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .head {
@@ -937,7 +921,6 @@ main,
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 18px; /* the height of a Coming soon tag, so every card's title starts on the same line */
 }
 
 .card h3 {

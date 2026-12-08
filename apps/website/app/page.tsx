@@ -9,9 +9,6 @@ const Arrow = () => (
   </span>
 );
 
-// Marks what the terminal does when you run it yourself, but the hosted app (paper mode only) does not offer yet
-const Soon = () => <span className="soon">Hosted: soon</span>;
-
 /** Tag chip + two-line headline. */
 function Head({ chip, a, b, as: Tag = 'h2' }: { chip: string; a: string; b: string; as?: 'h1' | 'h2' }) {
   return (
@@ -87,7 +84,6 @@ const STEPS = [
     tag: 'Connect',
     title: 'Link both venues',
     text: 'On Pacifica, Flume trades with an agent key you create there; you can delete it on Pacifica at any time. On Phoenix, your wallet names a trading delegate, and Phoenix keeps withdrawals with your wallet.',
-    soon: true,
   },
   {
     tag: 'Route',
@@ -198,12 +194,17 @@ export default function Home() {
                 <div className="lede">
                   <p>
                     Every order goes to the cheapest venue after fees. Flume never holds your funds or your
-                    wallet&apos;s key. Paper mode is live at app.eflume.xyz. Live trading on the hosted app is coming
-                    soon; run Flume yourself from GitHub to trade your own accounts today.
+                    wallet&apos;s key. Try it on paper against the live books, or trade your own Pacifica and Phoenix
+                    accounts on mainnet.
                   </p>
-                  <a className="btn btn--primary" href={LINKS.app}>
-                    Try paper mode <Arrow />
-                  </a>
+                  <div className="btn-row">
+                    <a className="btn btn--primary" href={LINKS.app}>
+                      Try paper mode <Arrow />
+                    </a>
+                    <a className="btn" href={LINKS.mainnet}>
+                      Trade on mainnet <Arrow />
+                    </a>
+                  </div>
                 </div>
               </div>
             </section>
@@ -277,7 +278,6 @@ export default function Home() {
                     <span className="chip chip--num">
                       <b>0{i + 1}</b>
                       <span data-scramble>{s.tag}</span>
-                      {s.soon && <Soon />}
                     </span>
                     <h3 className="step-title">{s.title}</h3>
                     <p>{s.text}</p>
@@ -524,12 +524,10 @@ export default function Home() {
               <p>A paper balance on each venue, real books, no keys needed.</p>
             </li>
             <li>
-              <h3>
-                Connect your venues <Soon />
-              </h3>
+              <h3>Connect your venues</h3>
               <p>
-                Trading-only credentials, revocable on Pacifica and on Phoenix. Works today when you run Flume
-                yourself.
+                On mainnet, sign in with your wallet and give Flume trading-only credentials, revocable on Pacifica
+                and on Phoenix.
               </p>
             </li>
             <li>
@@ -559,6 +557,7 @@ export default function Home() {
           <nav aria-label="Get started">
             <h2>Get started</h2>
             <a href={LINKS.app}>Paper mode</a>
+            <a href={LINKS.mainnet}>Mainnet</a>
             {LINKS.demo !== '#' && <a href={LINKS.demo}>Demo video</a>}
             <a href={LINKS.github}>GitHub</a>
             {LINKS.x !== '#' && <a href={LINKS.x}>X</a>}

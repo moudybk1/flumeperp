@@ -14,7 +14,7 @@ export const metadata: Metadata = {
   metadataBase: SITE_URL ? new URL(SITE_URL) : null,
   title,
   description:
-    "Trade Pacifica and Phoenix perpetual futures from one screen, every order routed to the cheaper venue after fees. Paper mode is live, with TWAP, delta-neutral pairs and one Kill for both venues. Flume never holds your funds or your wallet's key.",
+    "Trade Pacifica and Phoenix perpetual futures from one screen, every order routed to the cheaper venue after fees. Paper mode and mainnet are live, with agentic strategies, TWAP, delta-neutral pairs and one Kill for both venues. Flume never holds your funds or your wallet's key.",
   manifest: '/site.webmanifest',
   icons: {
     icon: [
@@ -30,7 +30,7 @@ export const metadata: Metadata = {
     siteName: 'Flume',
     title,
     description:
-      'Every order, cheapest venue, after fees, across Pacifica and Phoenix. Try it in paper mode on live books.',
+      'Every order, cheapest venue, after fees, across Pacifica and Phoenix. Try it in paper mode on live books, then trade on mainnet.',
     images: [{ url: '/og-image-1200x630.png', width: 1200, height: 630 }],
   },
   twitter: {
