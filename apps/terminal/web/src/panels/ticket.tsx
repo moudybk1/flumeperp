@@ -197,7 +197,15 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
           <div className="size-box" data-invalid={error?.field === 'price'}>
             <label htmlFor="price">Price</label>
             <input id="price" inputMode="decimal" autoComplete="off" placeholder={fmtPrice(pacMid)} value={price} onChange={(e) => setPrice(e.target.value)} />
-            <button type="button" className="unit-btn" onClick={() => setPrice(pacMid ? String(+pacMid.toFixed(4)) : '')} title="Use Pacifica's mid">
+            <button
+              type="button"
+              className="unit-btn"
+              onClick={() => {
+                const tick = markets?.find((m) => m.sym === sym)?.venues.find((v) => v.venue === 'pacifica')?.tick;
+                setPrice(!pacMid ? '' : String(tick ? +(Math.round(pacMid / tick) * tick).toFixed(10) : +pacMid.toFixed(4))); // on Pacifica's tick
+              }}
+              title="Use Pacifica's mid"
+            >
               Mid
             </button>
           </div>

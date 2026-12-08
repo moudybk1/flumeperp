@@ -55,6 +55,9 @@ export function valuation(acct: PaperVenue, markOf: (sym: string) => number | nu
 
 export const newPaperVenue = (balance: number): PaperVenue => ({ cash: balance, positions: [] });
 
+/** `v` on a venue's step (a lot or a tick), without float dust: 0.1 + 0.2 lands on 0.3. */
+const onStep = (v: number, step: number, to: (n: number) => number) => Number((to(v / step + 1e-9) * step).toFixed(10));
+
 const mid = (feed: MarketFeed, sym: string) => {
   const b = feed.book(sym);
   return b?.bids[0] && b.asks[0] ? (b.bids[0].price + b.asks[0].price) / 2 : null;
@@ -116,6 +119,12 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
         if (!reducible) throw new VenueError('rejected', 'Nothing to reduce: no position on the other side.');
         size = Math.min(size, reducible);
       }
+      // Live venues take whole lots (the size floors) and whole ticks (the price rounds); paper does the same so its
+      // fills match. A close of the whole position keeps its size, so one opened before paper rounded still closes.
+      const lot = feed.lot(o.sym);
+      const whole = o.reduceOnly && size === Math.abs(acct.positions.find((p) => p.sym === o.sym)?.size ?? NaN);
+      if (lot && !whole) size = onStep(size, lot, Math.floor);
+      if (!(size > 0)) throw new VenueError('rejected', `The size is below ${venue}'s lot of ${lot} ${o.sym}.`);
       if (!o.reduceOnly && o.leverage) acct.leverage = { ...acct.leverage, [o.sym]: o.leverage };
       const ref = o.clientId; // the Flume order id, so fills link to the journal
       if (o.type === 'market') {
@@ -126,10 +135,19 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
         fill(o.sym, o.side, size, avg, f.takerBps, 'taker', ref);
         return { ref, status: 'sent' };
       }
-      const price = o.price!;
+      const tick = feed.tick?.(o.sym);
+      const price = tick ? onStep(o.price!, tick, Math.round) : o.price!;
       const crosses = o.side === 'buy' ? price >= (b.asks[0]?.price ?? Infinity) : price <= (b.bids[0]?.price ?? -Infinity);
       if (o.postOnly !== false && crosses) throw new VenueError('rejected', 'This post-only order would trade at once; move the price away from the market.');
-      orders.push({ ref, sym: o.sym, side: o.side, size, filled: 0, price, reduceOnly: !!o.reduceOnly, external: false, at: Date.now(), feeBps: f.makerBps });
+      let rest = size;
+      if (crosses) {
+        // GTC: what the book holds up to the limit trades now, at the book's prices and the taker fee; the rest rests.
+        const { filled, avg } = sweep(o.side === 'buy' ? b.asks : b.bids, size, price, o.side);
+        if (avg) fill(o.sym, o.side, filled, avg, f.takerBps, 'taker', ref);
+        rest = Number((size - filled).toFixed(10));
+        if (!(rest > 0)) return { ref, status: 'sent' };
+      }
+      orders.push({ ref, sym: o.sym, side: o.side, size: rest, filled: 0, price, reduceOnly: !!o.reduceOnly, external: false, at: Date.now(), feeBps: f.makerBps });
       return { ref, status: 'resting' };
     },
     async cancel(_sym, ref) {

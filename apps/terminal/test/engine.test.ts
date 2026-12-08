@@ -127,7 +127,7 @@ test('risk gate: limits refuse opening orders in order, closes pass, settings cl
 import { paperClient } from '../server/venues/paper.ts';
 test('paper post-only: refused if it would cross; rests, then fills at its price with the maker fee when the book crosses', async () => {
   const book = { bids: [{ price: 99, size: 10 }], asks: [{ price: 101, size: 10 }], at: Date.now() };
-  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), candles: async () => [], trades: async () => [] } as any;
+  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), lot: () => 0.01, tick: () => 0.01, candles: async () => [], trades: async () => [] } as any;
   const acct = newPaperVenue(1000);
   const c = paperClient('pacifica', feed, acct, () => {});
   const fills: any[] = [];
@@ -143,6 +143,29 @@ test('paper post-only: refused if it would cross; rests, then fills at its price
   assert.equal(fills[0].price, 100);
   close(fills[0].fee, 100 * 1.5e-4);
   assert.deepEqual(acct.positions, [{ sym: 'SOL', size: 1, entryPrice: 100 }]);
+});
+
+test('paper rounds as live does: size floors to the lot, the limit price rounds to the tick; a crossing GTC takes the book', async () => {
+  const book = { bids: [{ price: 99, size: 10 }], asks: [{ price: 101, size: 0.5 }, { price: 102, size: 10 }], at: Date.now() };
+  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), lot: () => 0.01, tick: () => 0.01, candles: async () => [], trades: async () => [] } as any;
+  const acct = newPaperVenue(1000);
+  const c = paperClient('pacifica', feed, acct, () => {});
+  const fills: any[] = [];
+  c.onFill((f) => fills.push(f));
+  await c.place({ sym: 'SOL', side: 'buy', size: 0.123456, type: 'market', slippageBps: 300, clientId: 'm' });
+  assert.equal(fills[0].size, 0.12);
+  await assert.rejects(c.place({ sym: 'SOL', side: 'buy', size: 0.004, type: 'market', slippageBps: 300, clientId: 'z' }), /lot/);
+  await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'limit', price: 100.004, postOnly: true, slippageBps: 50, clientId: 'r' });
+  assert.equal(c.state()!.orders[0]!.price, 100);
+  // GTC through the ask: the 0.5 at 101 fills now as a taker; the other 0.5 rests at 101.5
+  assert.equal((await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'limit', price: 101.5, postOnly: false, slippageBps: 50, clientId: 'g' })).status, 'resting');
+  assert.deepEqual([fills[1].price, fills[1].size, fills[1].liquidity], [101, 0.5, 'taker']);
+  close(fills[1].fee, 0.5 * 101 * 4e-4);
+  assert.equal(c.state()!.orders.find((o) => o.ref === 'g')!.size, 0.5);
+  // a whole position closes at its own size, even off the lot (opened before paper rounded)
+  acct.positions = [{ sym: 'SOL', size: 0.123456, entryPrice: 100 }];
+  await c.place({ sym: 'SOL', side: 'sell', size: 0.123456, type: 'market', reduceOnly: true, slippageBps: 300, clientId: 'c' });
+  assert.deepEqual(acct.positions, []);
 });
 
 test('sign-in: the message names the domain and nonce; base58 and base64 signatures verify; a nonce works once; a wrong signer fails', async () => {

@@ -25,6 +25,7 @@ export interface MarketFeed {
   ticker(sym: string): Ticker | undefined;
   fees(sym: string): { takerBps: number; makerBps: number } | undefined;
   lot(sym: string): number | undefined; // the smallest size step, in base units
+  tick?(sym: string): number | undefined; // the price step, where Flume rests limit orders (Pacifica)
   candles(sym: string, interval: Interval): Promise<Candle[]>; // REST, oldest first
   trades(sym: string): Promise<Trade[]>; // REST, newest first
 }
