@@ -15,6 +15,7 @@ import { RiskError } from './engine/risk.ts';
 import { createSessions, RateLimited, type Session } from './engine/session.ts';
 import { plansFor, type Plans } from './engine/plans.ts';
 import { live, LiveError } from './venues/live.ts';
+import { VenueError } from './venues/types.ts';
 import { FRAMES, llmModel, llmReady, readMarket, type Frame } from './engine/agent.ts';
 
 const { markets: MARKETS } = config;
@@ -504,6 +505,8 @@ const server = createServer((req, res) => {
     }
     if (e instanceof RiskError) return json(res, 400, { error: 'refused', message: e.message, field: e.field });
     if (e instanceof RateLimited) return json(res, 429, { error: 'rate_limited', message: e.message });
+    // A venue's own refusal (a cancel Pacifica rejects, a rate limit) is the venue's reason, not a server fault.
+    if (e instanceof VenueError) return json(res, e.code === 'rate_limited' ? 429 : e.code === 'unavailable' ? 503 : 400, { error: e.code, message: e.message });
     console.error(e);
     json(res, 500, { error: 'unexpected', message: 'Something went wrong on the server. Try again.' });
   });
