@@ -265,7 +265,8 @@ function TwapStrategy({ running, active, onPick }: CardProps) {
         <tbody>
           {rows.map(({ sym, costs }) => {
             const known = costs.filter((c) => c.bps !== null);
-            const cheapest = known.length === 2 ? known.reduce((a, b) => (b.bps! < a.bps! ? b : a)).venue : null;
+            // No winner on a tie, as the cells show it (4.1 vs 4.1).
+            const cheapest = known.length === 2 && known[0]!.bps!.toFixed(1) !== known[1]!.bps!.toFixed(1) ? known.reduce((a, b) => (b.bps! < a.bps! ? b : a)).venue : null;
             return (
               <tr key={sym}>
                 <td>
