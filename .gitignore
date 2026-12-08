@@ -1,8 +1,9 @@
-# Dependencies, builds, local data (each app's own .gitignore covers the details)
+# Dependencies, builds, local data (apps/website/.gitignore adds Next.js's own)
 node_modules/
 .next/
 dist/
 *.tsbuildinfo
+apps/terminal/data/
 
 # Secrets: never committed. .env.example documents every setting.
 .env
