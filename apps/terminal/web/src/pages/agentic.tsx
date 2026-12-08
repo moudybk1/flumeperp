@@ -133,7 +133,7 @@ function AgentStrategy({ running, active, onPick }: CardProps) {
       <section className="strat-read" aria-live="polite" aria-label={`AI read for ${sel}`}>
         <div>
           <Market sym={sel} />
-          <span className="muted">{read ? (read.source === 'model' ? `AI read · ${read.model}` : 'Rule read · no model set') : 'Reading…'}</span>
+          <span className="muted">{read ? (read.source === 'model' ? 'AI read' : 'Rule read') : 'Reading…'}</span>
         </div>
         <p>{read?.sym === sel ? read.summary : 'Reading D1, H4 and H1…'}</p>
         {read?.sym === sel && <SmartMoneyNote sm={read.smartMoney} />}
@@ -367,7 +367,7 @@ function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
       )}
       {st.governor && (
         <p className="agent-gov">
-          <b>{st.governor.source === 'model' ? `Governor · ${st.governor.model}` : 'Rules'}</b> <time className="num">{fmtTime(st.governor.at)}</time> {st.governor.reason}
+          <b>{st.governor.source === 'model' ? 'AI governor' : 'Rules'}</b> <time className="num">{fmtTime(st.governor.at)}</time> {st.governor.reason}
         </p>
       )}
       <ol className="agent-log" aria-label="Decisions">

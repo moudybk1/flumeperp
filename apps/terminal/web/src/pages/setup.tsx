@@ -22,7 +22,7 @@ const dayChange = (m?: MarketView) => {
 export const withTrend = (long: boolean, read: Insight | null) => !!read && read.market !== 'mixed' && (read.market === 'bullish') === long;
 export const num = (s: string) => (s.trim() === '' ? NaN : Number(s));
 export const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} m` : h < 24 ? `${+h.toFixed(1)} h` : `${+(h / 24).toFixed(1)} d`);
-const by = (read: Insight) => (read.source === 'model' ? `AI read · ${read.model}` : 'Rule read · no model set on this server');
+const by = (read: Insight) => (read.source === 'model' ? 'AI read' : 'Rule read');
 
 /** The market a wizard opens on (?m= when given), its AI read, and its live view. */
 export function useSetupMarket() {
@@ -214,16 +214,16 @@ export function ReadNote({ sym, read, title = 'Market read', headline }: { sym: 
   );
 }
 
-/** Smart money's open perp positions on Hyperliquid (Nansen): context from another venue, shown when the server has a key. */
+/** Smart money's open perp positions, by Nansen: context, shown when the server has a key. */
 export function SmartMoneyNote({ sm }: { sm: Insight['smartMoney'] }) {
   if (!sm) return null;
   const long = (sm.longsUsd / (sm.longsUsd + sm.shortsUsd || 1)) * 100;
   const t: Trend = sm.lean === 'long' ? 'bullish' : sm.lean === 'short' ? 'bearish' : 'neutral';
   return (
-    <section className="smnote" aria-label="Smart money on Hyperliquid">
+    <section className="smnote" aria-label="Smart Money by Nansen">
       <div className="smhead">
-        <b>Smart money</b>
-        <span className="muted">Hyperliquid, by Nansen</span>
+        <b>Smart Money</b>
+        <span className="muted">by Nansen</span>
         <span className={`trend ${t}`}>
           <TrendIcon t={t} />
           <span className="trend-label">{sm.lean === 'balanced' ? 'Balanced' : `Leans ${sm.lean}`}</span>
@@ -368,7 +368,7 @@ export function AgentSetup() {
   const reachable = !bias ? 1 : !ok ? 2 : 3;
   const current = Math.min(step, reachable);
   const taker = Math.max(0, ...(m?.venues.map((v) => v.takerFeeBps ?? 0) ?? [0]));
-  const governor = read?.source === 'model' ? `${read.model}, every 15 min` : 'Rules, every 15 min (no model set)';
+  const governor = read?.source === 'model' ? 'AI, every 15 min' : 'Rules, every 15 min';
   const match = !!bias && withTrend(bias === 'long', read);
   const trigger = !bias ? '—' : match ? `${frame}, follows the trend` : `${frame}, waits for D1 and H4`;
   const want = bias === 'long' ? 'up' : 'down';
@@ -615,7 +615,6 @@ function ReadPanel({ sym, read, price, meaning }: { sym: string; read: Insight |
                 <path d="M5 6h6M5 8h4" />
               </svg>
               <b>{read.source === 'model' ? 'AI read' : 'Rule read'}</b>
-              <span className="muted">{read.source === 'model' ? read.model : 'no model set on this server'}</span>
             </div>
             <p>{read.summary}</p>
           </section>

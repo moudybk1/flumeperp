@@ -215,6 +215,6 @@ test('smart money: a Nansen perp-screener row, its lean, and the rule read that 
   assert.equal(leanOf(0, 0), 'balanced'); // nothing open
   assert.equal(smartMoneyOf({}).lean, 'balanced'); // missing fields read as zero
   const t = { d1: 'bullish', h4: 'bullish', h1: 'bullish' } as const;
-  assert.match(ruleRead('SOL', t, 'bullish', sm), /lines up on all three\. Smart money on Hyperliquid leans long, with 75% of its open notional long\.$/);
+  assert.match(ruleRead('SOL', t, 'bullish', sm), /lines up on all three\. Smart money leans long, with 75% of its open notional long\.$/);
   assert.doesNotMatch(ruleRead('SOL', t, 'bullish'), /Smart money/);
 });

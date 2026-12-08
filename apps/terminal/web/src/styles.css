@@ -560,7 +560,7 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 .dbar-track i { position: absolute; top: 0; bottom: 0; transition: width 600ms cubic-bezier(0.16, 1, 0.3, 1); }
 .dbar-track i.pos { left: 50%; border-radius: 0 var(--radius-pill) var(--radius-pill) 0; background: var(--flume-ok); }
 .dbar-track i.neg { right: 50%; border-radius: var(--radius-pill) 0 0 var(--radius-pill); background: var(--flume-danger); }
-/* Smart money on Hyperliquid (Nansen): the long share as one bar, longs on the left, shorts on the right. */
+/* Smart Money by Nansen: the long share as one bar, longs on the left, shorts on the right. */
 .smnote { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: rgba(10, 13, 18, 0.5); font-size: 12px; }
 .smhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .smhead .trend { margin-left: auto; }

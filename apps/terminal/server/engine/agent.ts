@@ -211,7 +211,7 @@ const usdShort = (v: number) => `$${Math.abs(v).toLocaleString('en-US', { notati
 const longShare = (s: SmartMoney) => Math.round((s.longsUsd / (s.longsUsd + s.shortsUsd || 1)) * 100);
 function smartMoneyLine(s: SmartMoney) {
   const flow = s.net24hUsd >= 0 ? `bought ${usdShort(s.net24hUsd)} more than it sold` : `sold ${usdShort(s.net24hUsd)} more than it bought`;
-  return `Smart money on Hyperliquid (Nansen): ${usdShort(s.longsUsd)} long across ${s.longs} accounts, ${usdShort(s.shortsUsd)} short across ${s.shorts}; ${longShare(s)}% of its open notional is long, so it leans ${s.lean}. Over 24 h it ${flow}.`;
+  return `Smart money (Nansen): ${usdShort(s.longsUsd)} long across ${s.longs} accounts, ${usdShort(s.shortsUsd)} short across ${s.shorts}; ${longShare(s)}% of its open notional is long, so it leans ${s.lean}. Over 24 h it ${flow}.`;
 }
 
 // ── The market read before a session ─────────────────────────────────────────
@@ -238,8 +238,8 @@ export type Insight = {
 const READ_SYSTEM = `You write the market read on a trading app's setup page, before the user starts a scalping session on a perpetual.
 Use only the numbers given. Write 2 or 3 short sentences of plain English: the overall trend (bullish, bearish or mixed)
 from D1 and H4, what H1 adds (moving with that trend or pulling back), and the nearest levels from the ranges given.
-When a smart money line is given, add one sentence on how smart money on Hyperliquid is positioned and whether
-that agrees with the trend; it is another venue, so call it context, not a signal.
+When a smart money line is given, add one sentence on how smart money is positioned and whether that agrees
+with the trend; call it context, not a signal. Name no venue and no AI model.
 No advice to buy or sell, no forecasts, no markdown, no emojis, no em dashes.`;
 
 export function frameOf(cs: Candle[]): FrameRead {
@@ -273,7 +273,7 @@ export function ruleRead(sym: string, t: { d1: Trend; h4: Trend; h1: Trend }, ma
         ? `${sym} is ${market} on D1, H4 and H1: the trend lines up on all three.`
         : `${sym} is ${market} on D1 and H4, while H1 is ${t.h1 === 'neutral' ? 'flat' : `${t.h1}, pulling back against it`}.`;
   if (!sm) return trend;
-  return `${trend} Smart money on Hyperliquid ${sm.lean === 'balanced' ? 'is balanced' : `leans ${sm.lean}`}, with ${longShare(sm)}% of its open notional long.`;
+  return `${trend} Smart money ${sm.lean === 'balanced' ? 'is balanced' : `leans ${sm.lean}`}, with ${longShare(sm)}% of its open notional long.`;
 }
 
 /** D1, H4 and H1 by the trend rule, summed up by the model; one answer per market for ten minutes. */
@@ -339,7 +339,7 @@ Priorities, in order:
 1. Protect the user's capital. When unsure, trade smaller.
 2. size_mult is between 0 and 1. 1 is the user's full size per scalp; 0 takes no new scalp until your next review. You can never trade bigger than the user set.
 3. Start from rules_proposal, which is what the fixed rules would set. Move away from it only for a reason you can state from the data. Raising size_mult is applied at most 0.25 per review.
-4. Trade smaller as the session's loss limit gets used up, when the bar range runs well above typical, when the user's side pays funding (funding_your_side_pays_hourly_pct above 0; below 0 it is paid), when recent scalps have lost, or when smart_money_hyperliquid leans against the user's bias. That field is smart money's open positions on another venue (Hyperliquid, from Nansen), or null: context, never a reason on its own to raise size_mult.
+4. Trade smaller as the session's loss limit gets used up, when the bar range runs well above typical, when the user's side pays funding (funding_your_side_pays_hourly_pct above 0; below 0 it is paid), when recent scalps have lost, or when smart_money leans against the user's bias. That field is smart money traders' open positions in this market, from Nansen, or null: context, never a reason on its own to raise size_mult.
 5. market must be the snapshot's market.
 
 The reason field is shown to the user, who may not be a trader. Write one or two plain sentences, at most 280 characters, with the figures behind the call. Address the user as you. Say funding is paid or received by your longs or shorts; never call it positive or negative. State facts from the snapshot only; never claim a move will happen. Do not use dashes as punctuation.
@@ -363,8 +363,8 @@ export async function govern(snap: GovernorSnapshot, prev: number): Promise<Revi
   if (!llmReady) return fallback;
   try {
     const sm = await smartMoney(snap.market);
-    const smart_money_hyperliquid = sm && { long_usd: Math.round(sm.longsUsd), short_usd: Math.round(sm.shortsUsd), long_share_pct: longShare(sm), lean: sm.lean, net_bought_24h_usd: Math.round(sm.net24hUsd) };
-    const user = JSON.stringify({ ...snap, smart_money_hyperliquid, rules_proposal: { size_mult: rule }, current_size_mult: prev });
+    const smart_money = sm && { long_usd: Math.round(sm.longsUsd), short_usd: Math.round(sm.shortsUsd), long_share_pct: longShare(sm), lean: sm.lean, net_bought_24h_usd: Math.round(sm.net24hUsd) };
+    const user = JSON.stringify({ ...snap, smart_money, rules_proposal: { size_mult: rule }, current_size_mult: prev });
     const raw = firstJsonObject(await ask(GOVERNOR_SYSTEM, user, { schema: GOVERNOR_SCHEMA, effort: 'medium', timeoutMs: 90_000 }));
     if (String(raw.market).toUpperCase().match(/^[A-Z]+/)?.[0] !== snap.market) throw new Error('market mismatch');
     if (typeof raw.size_mult !== 'number' || !Number.isFinite(raw.size_mult) || typeof raw.reason !== 'string' || !raw.reason.trim()) throw new Error('schema');
