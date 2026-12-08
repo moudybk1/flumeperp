@@ -37,7 +37,12 @@ export async function api<T>(path: string, body?: unknown, method?: string): Pro
     body === undefined && !method ? {} : { method: method ?? 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) },
   );
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(data?.message ?? `The server answered ${res.status}. Try again.`, data?.field);
+  if (!res.ok) {
+    const message = data?.message ?? `The server answered ${res.status}. Try again.`;
+    // No JSON means the proxy answered (a 502/504) or the server died mid-request: not a refusal, so not an ApiError.
+    // A caller that sent an order then treats the outcome as unknown.
+    throw data ? new ApiError(message, data.field) : new Error(message);
+  }
   return data as T;
 }
 

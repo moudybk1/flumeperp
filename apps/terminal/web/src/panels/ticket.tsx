@@ -100,8 +100,8 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
     } catch (e) {
       if (e instanceof ApiError) setError(e);
       else {
-        // No answer is not a refusal: the order may have reached the venue. Never invite a second one blind.
-        setError(new ApiError('No answer from the server, so the order may have gone out. Check Open orders and Positions before you send it again.'));
+        // No answer, or a proxy's 502/504, is not a refusal: the order may have reached the venue. Never invite a second one blind.
+        setError(new ApiError('The server did not confirm the order, so it may have gone out. Check Open orders and Positions before you send it again.'));
         refresh();
       }
     } finally {
