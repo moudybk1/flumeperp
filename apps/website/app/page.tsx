@@ -173,9 +173,29 @@ export default function Home() {
             Traders
           </a>
         </nav>
-        <a className="btn btn--primary" href={LINKS.mainnet}>
-          Launch app
-        </a>
+        {/* A native popover: it opens without script, closes on Esc or a click outside, and sits in the top layer. */}
+        <span className="launch">
+          <button type="button" className="btn btn--primary" popoverTarget="launch-menu">
+            Launch app
+            <svg className="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+              <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div id="launch-menu" className="launch-menu" popover="auto">
+            <a href={LINKS.mainnet}>
+              <b>
+                Mainnet <Arrow />
+              </b>
+              <span>Trade your own Pacifica and Phoenix accounts.</span>
+            </a>
+            <a href={LINKS.app}>
+              <b>
+                Paper <Arrow />
+              </b>
+              <span>Live books, simulated fills, no keys needed.</span>
+            </a>
+          </div>
+        </span>
       </header>
 
       <main>
