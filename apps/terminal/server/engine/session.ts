@@ -583,7 +583,8 @@ export class Session {
     if (kind === 'orders') return all('select * from orders where user_id = ? order by created_at desc limit ?', uid, limit);
     if (kind === 'fills') return all('select * from fills where user_id = ? order by ts desc limit ?', uid, limit);
     if (kind === 'routes') {
-      return all<{ quotes: string }>('select * from routes where user_id = ? order by id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
+      // With the order's status: a route the venue then refused saved nothing.
+      return all<{ quotes: string }>('select r.*, o.status from routes r left join orders o on o.route_id = r.id where r.user_id = ? order by r.id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
     }
     return all<{ detail: string }>('select * from events where user_id = ? order by id desc limit ?', uid, limit).map((e) => ({ ...e, detail: JSON.parse(e.detail) }));
   }
@@ -603,5 +604,5 @@ export const STALE_BOOK_MS = STALE_MS;
 export type Account = ReturnType<Session['account']>;
 export type FillRow = { id: string; venue: Venue; sym: string; side: Side; size: number; price: number; fee: number; liquidity: 'maker' | 'taker' | null; order_id: string | null; external: number; ts: number };
 export type OrderRow = { id: string; venue: Venue; sym: string; side: Side; size: number; kind: 'market' | 'limit'; price: number | null; reduce_only: number; source: Source; plan_id: number | null; status: string; error: string | null; created_at: number };
-export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes'] };
+export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes']; status: string | null };
 export type EventRow = { id: number; kind: string; detail: Record<string, unknown>; at: number };

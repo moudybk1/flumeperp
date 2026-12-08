@@ -202,3 +202,10 @@ test('guest sessions: one idle with nothing open is dropped and comes back from 
   assert.ok(Math.abs(back.equity() - equity) < 1e-9, 'the paper balances come back');
 });
 
+test('route history carries the order status: a route the venue refused is marked rejected', async () => {
+  const { s } = await open();
+  const o = await s.order({ sym: 'SOL', side: 'sell', size: 1, reduceOnly: true, venue: 'pacifica' }); // nothing to reduce
+  assert.equal(o.status, 'rejected');
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  assert.deepEqual((s.history('routes', 10) as { status: string }[]).map((r) => r.status), ['filled', 'rejected']);
+});

@@ -182,6 +182,7 @@ export function RoutesTable({ routes }: { routes: RouteRow[] }) {
           <td>
             {r.chosen ? VENUE_NAMES[r.chosen] : 'none'}
             {r.pinned && <span className="flume-badge">Named</span>}
+            {r.status === 'rejected' && <span className="flume-badge">Refused</span>}
           </td>
           {VENUES.map((v) => {
             const q = r.quotes.find((x) => x.venue === v);
@@ -191,7 +192,8 @@ export function RoutesTable({ routes }: { routes: RouteRow[] }) {
               </td>
             );
           })}
-          <td className="r num accent">{fmtBps(r.saved_bps, 2)}</td>
+          {/* An order the venue refused traded nothing, so it saved nothing. */}
+          <td className="r num accent">{r.status === 'rejected' ? <span className="muted">—</span> : fmtBps(r.saved_bps, 2)}</td>
         </tr>
       ))}
     </Table>
