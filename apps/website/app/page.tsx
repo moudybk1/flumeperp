@@ -173,7 +173,7 @@ export default function Home() {
             Traders
           </a>
         </nav>
-        <a className="btn btn--primary" href={LINKS.app}>
+        <a className="btn btn--primary" href={LINKS.mainnet}>
           Launch app
         </a>
       </header>
