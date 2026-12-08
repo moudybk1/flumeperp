@@ -120,7 +120,7 @@ test('pairs: slices under 10 USD are refused; both legs use the coarser lot; a l
   p.stop();
 });
 
-test('an order that times out after it left is unknown, not refused, and a fill that landed stays filled (QA #7)', async () => {
+test('an order that times out after it left is unknown, not refused, and a fill that landed stays filled', async () => {
   const { s } = await open();
   const c = s.clients.get('pacifica')!;
   const place = c.place;
@@ -145,7 +145,7 @@ test('an order that times out after it left is unknown, not refused, and a fill 
   assert.deepEqual(rows.map((r) => r.status).sort(), ['filled', 'rejected', 'unknown']);
 });
 
-test('the position limit counts resting orders and orders the account state cannot show yet (QA #3)', async () => {
+test('the position limit counts resting orders and orders the account state cannot show yet', async () => {
   // Resting post-only buys: 4 × 2.5 SOL rest; the fifth would take the position to 12.5 SOL, 1,250 USD at mid.
   const { s } = await open();
   const limit = () => s.order({ sym: 'SOL', side: 'buy', size: 2.5, type: 'limit', price: 97, venue: 'pacifica' });
@@ -166,7 +166,7 @@ test('the position limit counts resting orders and orders the account state cann
   await assert.rejects(buy(), /position to 1,200 USD/);
 });
 
-test('daily loss: a zero equity read is no reading; Resume over the limit is refused, not Killed again (QA #5)', async () => {
+test('daily loss: a zero equity read is no reading; Resume over the limit is refused, not Killed again', async () => {
   const { s, tick } = await open();
   await tick();
   const c = s.clients.get('phoenix')!;
@@ -191,7 +191,7 @@ test('daily loss: a zero equity read is no reading; Resume over the limit is ref
   assert.equal(s.settings().killed, null);
 });
 
-test('Kill: a venue that did not connect is reported not closed, and the Kill retries once it is back (QA #6)', async () => {
+test('Kill: a venue that did not connect is reported not closed, and the Kill retries once it is back', async () => {
   const { s, tick } = await open();
   await s.order({ sym: 'SOL', side: 'sell', size: 1, venue: 'phoenix' });
   const phoenix = s.clients.get('phoenix')!;
@@ -211,7 +211,7 @@ test('Kill: a venue that did not connect is reported not closed, and the Kill re
   assert.deepEqual(phoenix.state()!.positions, []);
 });
 
-test('Kill and a paper reset mark resting orders cancelled in the journal (QA #10)', async () => {
+test('Kill and a paper reset mark resting orders cancelled in the journal', async () => {
   const { s } = await open();
   const rest = () => s.order({ sym: 'SOL', side: 'buy', size: 1, type: 'limit', price: 98, venue: 'pacifica' });
   const status = (id: string) => (s.history('orders', 50) as { id: string; status: string }[]).find((r) => r.id === id)!.status;
@@ -224,7 +224,7 @@ test('Kill and a paper reset mark resting orders cancelled in the journal (QA #1
   assert.equal(status(b.id), 'cancelled');
 });
 
-test('pairs: a leg the venue took but never filled is topped up once the pair opens (QA #4)', async () => {
+test('pairs: a leg the venue took but never filled is topped up once the pair opens', async () => {
   const { s } = await open();
   const p = plansFor(s, feed);
   const c = s.clients.get('phoenix')!;
@@ -244,7 +244,7 @@ test('pairs: a leg the venue took but never filled is topped up once the pair op
   p.stop();
 });
 
-test('daily loss: a withdrawal the venue reports is not a loss, and does not Kill (QA #5)', async () => {
+test('daily loss: a withdrawal the venue reports is not a loss, and does not Kill', async () => {
   const { s, tick } = await open();
   await tick();
   const c = s.clients.get('pacifica')!;

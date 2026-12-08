@@ -312,7 +312,7 @@ test('smart money: a Nansen perp-screener row, its lean, and the rule read that 
   assert.doesNotMatch(ruleRead('SOL', t, 'bullish'), /Smart money/);
 });
 
-test("a dead feed's last mid does not set the price limit (QA #1)", () => {
+test("a dead feed's last mid does not set the price limit", () => {
   // Pacifica's feed died with SOL at 150; Phoenix is live at 140. Closing a long on Phoenix must still fill there.
   const books = [book('pacifica', 149.9, [[150.1, 5]], 4, false), book('phoenix', 139.9, [[140.1, 5]], 3.5)];
   const r = route('SOL', 'sell', 1, books, 150);
@@ -320,7 +320,7 @@ test("a dead feed's last mid does not set the price limit (QA #1)", () => {
   close(r.limit!, 140 * (1 - 0.015));
 });
 
-test('base58 refuses an over-long string before decoding it (QA #9)', () => {
+test('base58 refuses an over-long string before decoding it', () => {
   const longest = b58encode(new Uint8Array(64).fill(255)); // a signature or secret key: 88 characters at most
   assert.equal(longest.length, 88);
   assert.equal(b58decode(longest).length, 64);
@@ -329,7 +329,7 @@ test('base58 refuses an over-long string before decoding it (QA #9)', () => {
   assert.ok(performance.now() - t < 50, 'refused without decoding');
 });
 
-test('a non-numeric operator cap stops the server at startup (QA #8)', () => {
+test('a non-numeric operator cap stops the server at startup', () => {
   const config = new URL('../server/config.ts', import.meta.url).href;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(config)})`], {
     env: { ...process.env, FLUME_MODE: 'paper', CAP_ORDER_USD: '1,000' },
@@ -339,7 +339,7 @@ test('a non-numeric operator cap stops the server at startup (QA #8)', () => {
   assert.match(r.stderr, /CAP_ORDER_USD must be a plain number, got "1,000"/);
 });
 
-test("the venues' deposit and withdrawal records, shaped as mainnet answers them, only since the day's first reading (QA #5)", async () => {
+test("the venues' deposit and withdrawal records, shaped as mainnet answers them, only since the day's first reading", async () => {
   const { pacificaLive } = await import('../server/venues/pacifica-live.ts');
   const { phoenixLive } = await import('../server/venues/phoenix-live.ts');
   const since = Date.parse('2026-12-08T09:00:00Z');
