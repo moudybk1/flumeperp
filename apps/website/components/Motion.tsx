@@ -41,9 +41,10 @@ const key = (k: number[]) => ({
   focus: k[10],
 });
 
+// Facts that rarely change: the loss limit is the terminal's default (apps/terminal/server/engine/risk.ts)
 const FACTS: [string, number][] = [
   ['Venues routed', 2],
-  ['Automated tests', 6],
+  ['Default daily loss limit, $', 50],
   ['Wallet keys held', 0],
 ];
 

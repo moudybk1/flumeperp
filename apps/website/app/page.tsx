@@ -519,7 +519,7 @@ export default function Home() {
               ))}
             </div>
             <p className="sr-only">
-              2 venues routed, 6 automated tests, 0 wallet keys held by Flume.
+              2 venues routed, a $50 default daily loss limit, 0 wallet keys held by Flume.
             </p>
           </div>
 
