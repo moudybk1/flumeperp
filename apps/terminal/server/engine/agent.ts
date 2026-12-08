@@ -14,7 +14,9 @@ export const FRAMES: Frame[] = ['1m', '5m', '15m'];
 
 /** A close this many bar ranges past its 20-bar average, against the trade: a dip in an uptrend (or a bounce in a downtrend). */
 export const DIP_ATR = 2;
-/** Target and stop, in bar ranges from the entry (Monday measured +11 bps a scalp on 15m with these). */
+/** Target and stop, in bar ranges from the entry. Monday picked these on Perpl 15m: about +11 bps a scalp from Jun to
+ *  Nov 2026, about -10 from Feb to Jun. Replayed on Pacifica and Phoenix (npm run replay), every chart loses after taker
+ *  fees and 1 bp of slippage a side: 15m about -12 bps a scalp, 5m and 1m about -7. Not an edge. */
 export const TARGET_ATR = 3;
 export const STOP_ATR = 3;
 /** A scalp still open after this many bars is closed: a bounce that has not come by then is not coming. */

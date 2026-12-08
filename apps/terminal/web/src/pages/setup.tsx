@@ -459,7 +459,7 @@ export function AgentSetup() {
                 hint={price && sizeN > 0 ? `≈ ${fmtSize(sizeN / price)} ${sym} each scalp` : undefined}
               />
               <LeverageField value={lev} onChange={setLev} note={`Each scalp needs about ${Number.isFinite(sizeN) ? fmtUsd(sizeN / lev) : '—'} of margin. This agent's orders use ${lev}x; your manual orders keep their own.`} />
-              <Choice label="Chart" note="15m works best. On 1m and 5m most setups are skipped, because the fees would eat the target." options={(['1m', '5m', '15m'] as const).map((id) => ({ id, label: id }))} value={frame} onChange={setFrame} />
+              <Choice label="Chart" note="Replayed on past Pacifica and Phoenix prices, these rules lost money on every chart once fees were paid: between 0.07% and 0.13% of each scalp's size. Trading perps carries risk of loss." options={(['1m', '5m', '15m'] as const).map((id) => ({ id, label: id }))} value={frame} onChange={setFrame} />
               <Choice label="Session length" note="When it runs out, the agent closes any open scalp and stops." options={SESSIONS.map((h) => ({ id: String(h), label: hours(h) }))} value={session} onChange={setSession} />
               <MoneyField label="Session loss limit (USD)" value={loss} onChange={setLoss} base={sizeN > 0 ? sizeN : null} shares={[0.1, 0.2, 0.3, 0.5]} shareLabel="Share of the scalp size" error={problems.loss} hint="Once the session is down this much, the agent closes and stops." />
               <MoneyField
