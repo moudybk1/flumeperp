@@ -542,3 +542,12 @@ test('web api: a failure without Flume\'s JSON (a proxy 502) is not a refusal; F
     globalThis.fetch = real;
   }
 });
+
+import { phoenixFill } from '../server/venues/phoenix-live.ts';
+test('Phoenix: a trades_v2 fill is booked at its size in SOL, not divided by the lot decimals again', () => {
+  // Fields as Phoenix returned them on mainnet, 2026-12-08: a 0.23 SOL buy and the 0.47 SOL sell that closed it.
+  const buy = phoenixFill({ marketSymbol: 'SOL', fillId: 'a', signature: 's1', timestamp: '2026-12-08T18:12:32Z', baseLotsDelta: '0.23', price: '60.97', fees: '0.004909', liquidity: 'taker' });
+  assert.deepEqual([buy.side, buy.size, buy.price, buy.fee, buy.ts], ['buy', 0.23, 60.97, 0.004909, Date.parse('2026-12-08T18:12:32Z')]);
+  const sell = phoenixFill({ marketSymbol: 'SOL', fillId: 'b', signature: 's2', timestamp: '2026-12-08T18:15:34Z', baseLotsDelta: '-0.47', price: '60.94', fees: '0.010025', liquidity: 'taker' });
+  assert.deepEqual([sell.side, sell.size, sell.id], ['sell', 0.47, 'phoenix:b']);
+});

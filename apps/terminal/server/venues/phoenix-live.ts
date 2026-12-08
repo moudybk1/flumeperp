@@ -160,6 +160,26 @@ const lotDecimals = () => {
 };
 const num = (x: any) => (x == null ? 0 : typeof x === 'number' ? x : typeof x === 'object' ? Number(x.ui ?? x.value ?? 0) : Number(x));
 
+/**
+ * One fill from GET /users/{wallet}/trades_v2. Its baseLotsDelta is already in base units despite the name ("0.23" for
+ * 23 SOL lots, read off mainnet 2026-12-08): dividing it by the lot decimals booked every fill 100 times too small.
+ */
+export function phoenixFill(t: any): VenueFill {
+  const delta = num(t.baseLotsDelta);
+  return {
+    id: `phoenix:${t.fillId ?? `${t.signature}:${t.marketSymbol}`}`,
+    venue: 'phoenix',
+    sym: t.marketSymbol,
+    side: delta > 0 ? 'buy' : 'sell',
+    size: Math.abs(delta),
+    price: num(t.price),
+    fee: Math.abs(num(t.fees)),
+    liquidity: String(t.liquidity ?? '').toLowerCase().includes('maker') ? 'maker' : 'taker',
+    orderRef: t.signature ?? null,
+    ts: typeof t.timestamp === 'number' ? t.timestamp * (t.timestamp < 1e12 ? 1000 : 1) : Date.parse(t.timestamp),
+  };
+}
+
 export type PhoenixOptions = {
   wallet: string; // the trader account's authority
   delegateSecret: Uint8Array; // 64 bytes, held only in memory while the session runs
@@ -205,29 +225,12 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
   }
 
   async function pollFills() {
-    const [r, dec] = await Promise.all([getJson(`${API}/users/${o.wallet}/trades_v2?trader_pda_index=0&subaccount_index=0&limit=100`), lotDecimals()]);
+    const r = await getJson(`${API}/users/${o.wallet}/trades_v2?trader_pda_index=0&subaccount_index=0&limit=100`);
     for (const t of r?.data ?? r?.trades ?? (Array.isArray(r) ? r : [])) {
-      const ts = typeof t.timestamp === 'number' ? t.timestamp * (t.timestamp < 1e12 ? 1000 : 1) : Date.parse(t.timestamp);
-      const id = `phoenix:${t.fillId ?? `${t.signature}:${t.marketSymbol}`}`;
-      if (seen.has(id) || ts < since - 5_000) {
-        seen.add(id);
-        continue;
-      }
-      seen.add(id);
-      const delta = num(t.baseLotsDelta) / 10 ** (dec.get(t.marketSymbol) ?? 0);
-      const f: VenueFill = {
-        id,
-        venue,
-        sym: t.marketSymbol,
-        side: delta > 0 ? 'buy' : 'sell',
-        size: Math.abs(delta),
-        price: num(t.price),
-        fee: Math.abs(num(t.fees)),
-        liquidity: String(t.liquidity ?? '').toLowerCase().includes('maker') ? 'maker' : 'taker',
-        orderRef: t.signature ?? null,
-        ts,
-      };
-      for (const cb of listeners) cb(f);
+      const f = phoenixFill(t);
+      const fresh = !seen.has(f.id) && f.ts >= since - 5_000;
+      seen.add(f.id);
+      if (fresh) for (const cb of listeners) cb(f);
     }
   }
 
