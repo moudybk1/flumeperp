@@ -3,6 +3,7 @@
 # Run as flume from cron (deploy/README.md). REMOTE, an rclone remote, copies them off the server:
 # a backup on the same disk is lost with the VPS.
 set -euo pipefail
+cd / # find fails in a working directory flume cannot read (sudo from /root)
 
 DATA=${DATA:-/var/lib/flume}
 OUT=${OUT:-/var/backups/flume}
