@@ -150,3 +150,28 @@ test('the position limit counts resting orders and orders the account state cann
   for (let i = 0; i < 5; i++) assert.equal((await buy()).status, 'filled');
   await assert.rejects(buy(), /position to 1,200 USD/);
 });
+
+test('daily loss: a zero equity read is no reading; Resume over the limit is refused, not Killed again (QA #5)', async () => {
+  const { s, tick } = await open();
+  await tick();
+  const c = s.clients.get('phoenix')!;
+  const state = c.state;
+  c.state = () => ({ ...state()!, equityUsd: 0 }); // an answer without the equity field
+  await tick();
+  assert.equal(s.day().lossUsd, 0);
+  assert.equal(s.settings().killed, null);
+  c.state = state;
+
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  Object.assign(market, { bid: 89.9, ask: 90.1 }); // about 10 USD down
+  s.saveSettings({ dailyLossUsd: 5 });
+  await tick();
+  await until(() => s.settings().killed?.reason === 'daily_loss' && !s.clients.get('pacifica')!.state()!.positions.length, 5_000);
+  Object.assign(market, { bid: 99.9, ask: 100.1 });
+  assert.throws(() => s.resume(), /Raise the limit to resume/);
+  assert.ok(s.settings().killed);
+  s.saveSettings({ dailyLossUsd: 50 });
+  s.resume();
+  await tick();
+  assert.equal(s.settings().killed, null);
+});

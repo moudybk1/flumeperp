@@ -488,6 +488,11 @@ export class Session {
     }
   }
   resume() {
+    // Resuming over the limit would only be Killed again on the next tick.
+    const d = this.day();
+    if (d.lossUsd >= d.limitUsd) {
+      throw new RiskError(`Today's loss is ${fmt(d.lossUsd)} USD, at or over your ${fmt(d.limitUsd)} USD daily limit. Raise the limit to resume, or wait for 00:00 UTC.`, 'dailyLossUsd');
+    }
     this.saveSettings({ killed: null });
     event(this.user.id, 'resumed');
     this.push('account', this.account());
@@ -507,10 +512,13 @@ export class Session {
     for (const [v, c] of this.clients) {
       const st = c.state();
       if (!st) continue;
-      run(
-        'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
-        this.user.id, d, v, st.equityUsd, st.equityUsd,
-      );
+      // A missing or zero equity (an answer without the field) is no reading: it would count the whole account as lost.
+      if (st.equityUsd > 0) {
+        run(
+          'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
+          this.user.id, d, v, st.equityUsd, st.equityUsd,
+        );
+      }
       // An account the venue has stopped reporting: say so, once, and say when it is back.
       const vs = this.venueState.get(v)!;
       const silent = now - st.at > STALE_ACCOUNT_MS;
