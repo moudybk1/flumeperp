@@ -1,5 +1,6 @@
 // Plans (Blueprint §11.5–11.6): TWAP, delta-neutral pairs and agents. Each plan is a row in `plans` whose
 // state is rewritten on every change, so a restart resumes it from the last saved state.
+import { config } from '../config.ts';
 import { alert, all, event, get, run } from '../db.ts';
 import { midOf } from './markets.ts';
 import { RiskError } from './risk.ts';
@@ -12,7 +13,7 @@ import type { MarketFeed } from '../venues/feed.ts';
 export type TwapInput = { sym: string; side: Side; notionalUsd: number; slices: number; durationMin: number; venue: Venue | 'auto'; slippageBps?: number; leverage?: number };
 export type TwapState = { slicesDone: number; sentUsd: number; filled: number; cost: number; errors: string[]; everyMs: number; nextAt: number; failures: number };
 export type PairInput = { sym: string; longVenue: Venue; shortVenue: Venue; notionalUsd: number; slices: number; intervalSec: number; stopLossUsd: number; takeProfitUsd: number; leverage?: number };
-type Leg = { venue: Venue; side: Side; sent: number; filled: number; closed: number; cost: number; fees: number; failures: number };
+type Leg = { venue: Venue; side: Side; sent: number; filled: number; closed: number; cost: number; closedCost: number; fees: number; failures: number };
 export type PairState = {
   phase: 'opening' | 'open' | 'closing';
   slicesDone: number;
@@ -21,6 +22,8 @@ export type PairState = {
   legs: { long: Leg; short: Leg };
   pnlUsd: number;
   fundingHourlyUsd: number;
+  fundingUsd?: number; // live: funding booked so far, from the hourly rates
+  fundedAt?: number;
   errors: string[];
   nextAt: number;
   sentAt: number | null;
@@ -148,6 +151,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       leg.filled = open?.size ?? 0;
       leg.cost = open?.cost ?? 0;
       leg.closed = shut?.size ?? 0;
+      leg.closedCost = shut?.cost ?? 0;
       leg.fees = rows.reduce((n, x) => n + x.fee, 0);
     }
   }
@@ -189,10 +193,16 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
     const openS = short.filled - short.closed;
     const avgL = long.filled ? long.cost / long.filled : 0;
     const avgS = short.filled ? short.cost / short.filled : 0;
-    const p = (ml !== null ? (ml - avgL) * openL : 0) + (ms !== null ? (avgS - ms) * openS : 0) - long.fees - short.fees;
+    // Cash flow, so what was closed counts too: each leg's sells less its buys, the open size at mid, less fees.
+    const p = (long.closedCost ?? 0) - long.cost + openL * (ml ?? avgL) + short.cost - (short.closedCost ?? 0) - openS * (ms ?? avgS) - long.fees - short.fees;
     const rate = (v: Venue) => feed(v).ticker(input.sym)?.fundingHourly ?? 0;
     const matched = Math.min(openL, openS) * ((ml ?? 0) + (ms ?? 0)) / 2;
-    return { pnl: p, funding: matched * (rate(short.venue) - rate(long.venue)) };
+    // Live venues charge funding every hour and Flume reads only the rates: the last hourly figure is booked as time
+    // passes, so the stop loss sees what funding cost. Paper accounts charge none.
+    const now = Date.now();
+    if (config.mode === 'live') st.fundingUsd = (st.fundingUsd ?? 0) + (st.fundingHourlyUsd * (now - (st.fundedAt ?? now))) / 3_600_000;
+    st.fundedAt = now;
+    return { pnl: p + (st.fundingUsd ?? 0), funding: matched * (rate(short.venue) - rate(long.venue)) };
   }
 
   async function sendLeg(r: PlanRow, st: PairState, key: 'long' | 'short', size: number, reduceOnly: boolean, slippageBps?: number) {
@@ -595,7 +605,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       if (!(lot > 0)) throw new RiskError("Waiting for the venues' market data…");
       const slice = Math.floor(input.notionalUsd / ref / input.slices / lot + 1e-9) * lot;
       if (slice * ref < MIN_SLICE_USD) throw sliceTooSmall(slice * ref);
-      const leg = (venue: Venue, side: Side): Leg => ({ venue, side, sent: 0, filled: 0, closed: 0, cost: 0, fees: 0, failures: 0 });
+      const leg = (venue: Venue, side: Side): Leg => ({ venue, side, sent: 0, filled: 0, closed: 0, cost: 0, closedCost: 0, fees: 0, failures: 0 });
       const state: PairState = {
         phase: 'opening',
         slicesDone: 0,

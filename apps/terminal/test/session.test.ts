@@ -168,3 +168,23 @@ test('close: a size the visible book cannot take whole goes out in parts until t
   }
 });
 
+test('pair PnL counts what was closed: after the close it equals what the paper accounts made', async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  const before = s.equity();
+  const v = p.startPair({ sym: 'SOL', longVenue: 'pacifica', shortVenue: 'phoenix', notionalUsd: 120, slices: 1, intervalSec: 2, stopLossUsd: 50, takeProfitUsd: 0 });
+  const plan = () => p.list().find((x) => x.id === v.id)!;
+  await until(() => plan().status === 'open', 10_000);
+  Object.assign(market, { bid: 109.9, ask: 110.1 });
+  try {
+    p.cancel(v.id);
+    await until(() => plan().status === 'done', 20_000);
+    const made = s.equity() - before;
+    assert.ok(made < -0.4, `the pair lost on the spread: ${made}`);
+    assert.ok(Math.abs(plan().state.pnlUsd - made) < 1e-6, `plan ${plan().state.pnlUsd} vs accounts ${made}`);
+  } finally {
+    Object.assign(market, { bid: 99.9, ask: 100.1 });
+    p.stop();
+  }
+});
+
