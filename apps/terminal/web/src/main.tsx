@@ -187,12 +187,6 @@ function Shell() {
         <div className="drawer-body">
           <div className="drawer-head">
             <FlumeLogo height={20} />
-            {config && (
-              <span className={`mode-pill is-${config.mode}`}>
-                <i aria-hidden="true" />
-                {MODE_LABEL[config.mode]}
-              </span>
-            )}
             <button type="button" className="drawer-close" aria-label="Close menu" onClick={() => drawer.current?.close()}>
               <CloseIcon />
             </button>
@@ -236,20 +230,20 @@ function Shell() {
                   </div>
                 </dl>
               </>
-            ) : (
-              !me?.wallet && (
-                <button
-                  type="button"
-                  className="flume-btn flume-btn--primary drawer-signin"
-                  onClick={() => {
-                    drawer.current?.close(); // the wallet's own dialog cannot open behind a modal one
-                    signIn.start();
-                  }}
-                >
-                  <WalletIcon />
-                  Sign in with your wallet
-                </button>
-              )
+            ) : null}
+            {/* On phones this is the only Sign in: the bar's own button gives its room to the menu. */}
+            {!me?.wallet && (
+              <button
+                type="button"
+                className="flume-btn flume-btn--primary drawer-signin"
+                onClick={() => {
+                  drawer.current?.close(); // the wallet's own dialog cannot open behind a modal one
+                  signIn.start();
+                }}
+              >
+                <WalletIcon />
+                Sign in with your wallet
+              </button>
             )}
           </section>
 
