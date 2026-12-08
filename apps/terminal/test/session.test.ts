@@ -129,3 +129,24 @@ test('an order that times out after it left is unknown, not refused, and a fill 
   const rows = s.history('orders', 10) as { status: string }[];
   assert.deepEqual(rows.map((r) => r.status).sort(), ['filled', 'rejected', 'unknown']);
 });
+
+test('the position limit counts resting orders and orders the account state cannot show yet (QA #3)', async () => {
+  // Resting post-only buys: 4 × 2.5 SOL rest; the fifth would take the position to 12.5 SOL, 1,250 USD at mid.
+  const { s } = await open();
+  const limit = () => s.order({ sym: 'SOL', side: 'buy', size: 2.5, type: 'limit', price: 97, venue: 'pacifica' });
+  for (let i = 0; i < 4; i++) assert.equal((await limit()).status, 'resting');
+  await assert.rejects(limit(), /position to 1,250 USD; your limit is 1,000 USD/);
+  await assert.rejects(s.order({ sym: 'SOL', side: 'buy', size: 2, venue: 'phoenix' }), /position to 1,200 USD/, 'a market buy on the other venue too');
+  assert.equal((await s.order({ sym: 'SOL', side: 'sell', size: 2, venue: 'phoenix' })).status, 'filled', 'the other side is not blocked');
+  await s.kill('manual');
+  s.resume();
+
+  // A live account is a REST snapshot a few seconds old: fills after it still count.
+  const { s: s2 } = await open();
+  const c = s2.clients.get('pacifica')!;
+  const snap = { ...c.state()!, at: Date.now() - 2_000 };
+  c.state = () => snap;
+  const buy = () => s2.order({ sym: 'SOL', side: 'buy', size: 2, venue: 'pacifica' });
+  for (let i = 0; i < 5; i++) assert.equal((await buy()).status, 'filled');
+  await assert.rejects(buy(), /position to 1,200 USD/);
+});

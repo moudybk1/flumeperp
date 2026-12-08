@@ -309,13 +309,25 @@ export class Session {
     const notionalUsd = size * price;
     const mid = midOf(this.feed(v), o.sym);
 
-    // Gross position in this market across both venues after the order, at mid.
+    // Orders on their way that the venue's last account state cannot show yet (a live state is a REST snapshot up to
+    // 5 s old): still sending or unknown, or journaled after that snapshot.
+    const flying = all<{ venue: Venue; sym: string; side: Side; size: number; status: string; created_at: number }>(
+      "select venue, sym, side, size, status, created_at from orders where user_id = ? and reduce_only = 0 and status in ('sending', 'unknown', 'sent', 'resting', 'filled') and created_at > ?",
+      this.user.id, Date.now() - 120_000,
+    ).filter((x) => x.status === 'sending' || x.status === 'unknown' || x.created_at > (this.clients.get(x.venue)?.state()?.at ?? 0));
+    // Gross position in this market across both venues after the order, at mid, as if every order on the same side
+    // that rests on the venue or is on its way fills too.
+    const dir = o.side === 'buy' ? 1 : -1;
     let grossAfter = 0;
     for (const [cv, c] of this.clients) {
       const pos = c.state()?.positions.find((p) => p.sym === o.sym)?.size ?? 0;
-      const after = cv === v ? pos + (o.side === 'buy' ? size : -size) : pos;
+      const resting = (c.state()?.orders ?? []).filter((x) => x.sym === o.sym && x.side === o.side && !x.reduceOnly).reduce((n, x) => n + x.size - x.filled, 0);
+      const sending = flying.filter((x) => x.venue === cv && x.sym === o.sym && x.side === o.side).reduce((n, x) => n + x.size, 0);
+      const after = pos + dir * (resting + sending + (cv === v ? size : 0));
       grossAfter += Math.abs(after) * (midOf(this.feed(cv), o.sym) ?? price);
     }
+    // Margin those orders on their way will hold on this venue (resting orders the venue already holds margin for).
+    const flyingMargin = flying.filter((x) => x.venue === v).reduce((n, x) => n + x.size * (midOf(this.feed(v), x.sym) ?? 0), 0) / leverage;
 
     gate({
       size,
@@ -329,7 +341,7 @@ export class Session {
       limitPrice: type === 'limit' ? price : undefined,
       venueMid: mid,
       slippageBps,
-      availableUsd: st?.availableUsd ?? null,
+      availableUsd: st ? st.availableUsd - flyingMargin : null,
     });
 
     // Journal first: route, then the order as `sending`, then the venue's answer.
