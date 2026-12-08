@@ -31,6 +31,12 @@ export function ActivityPanel({ className }: { className: string }) {
     }
     refresh();
   }
+  function closeAll() {
+    // The same warning as a single Close, naming every plan that manages one of these positions.
+    const managed = [...new Set(legs.flatMap((l) => l.plans.map((p) => `${KIND[p.kind]} #${p.id}`)))];
+    if (managed.length && !confirm(`${managed.join(', ')} ${managed.length > 1 ? 'manage' : 'manages'} some of these positions. Close all anyway? The plans will see them closed.`)) return;
+    syms.forEach((s) => void close(s));
+  }
 
   return (
     <section className={`panel ${className}`} aria-label="Positions and activity">
@@ -47,7 +53,7 @@ export function ActivityPanel({ className }: { className: string }) {
         onChange={setTab}
         tools={
           tab === 'positions' && syms.length > 0 ? (
-            <button type="button" className="mini-btn" onClick={() => syms.forEach((s) => void close(s))}>
+            <button type="button" className="mini-btn" onClick={closeAll}>
               Close all
             </button>
           ) : tab === 'routes' || tab === 'fills' ? (
