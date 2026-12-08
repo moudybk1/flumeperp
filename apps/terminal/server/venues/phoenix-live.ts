@@ -20,10 +20,20 @@ export function sdk(): Promise<Sdk> {
     });
   return sdkP;
 }
+// Every Solana RPC call gives up after 15 s: a stalled node must not hold a plan step or the Kill for minutes.
+const RPC_MS = 15_000;
+const limit = () => ({ abortSignal: AbortSignal.timeout(RPC_MS) });
+/** The same limit for SDK calls that reach the RPC on their own. */
+function timed<T>(p: Promise<T>, what: string): Promise<T> {
+  let t: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, no) => (t = setTimeout(() => no(new VenueError('unavailable', `${what}: the Solana RPC did not answer within ${RPC_MS / 1000} s.`)), RPC_MS)));
+  return Promise.race([p, late]).finally(() => clearTimeout(t));
+}
+
 export async function phoenixClient() {
   clientP ??= sdk().then(async ({ rise }) => {
     const c = rise.createPhoenixClient({ rpcUrl: config.rpcUrl, ws: false });
-    await c.exchange.ready();
+    await timed(c.exchange.ready(), 'Phoenix markets');
     return c;
   });
   clientP.catch(() => (clientP = null));
@@ -39,7 +49,7 @@ const LAMPORTS = 1_000_000_000;
 
 export async function solBalance(addr: string) {
   const { kit } = await sdk();
-  const { value } = await (await rpc()).getBalance(kit.address(addr)).send();
+  const { value } = await (await rpc()).getBalance(kit.address(addr)).send(limit());
   return Number(value) / LAMPORTS;
 }
 
@@ -63,7 +73,7 @@ export async function transferIx(from: string, to: string, lamports: bigint) {
 /** A legacy transaction: compute budget (400,000 units, configured unit price) then the instructions. */
 export async function compileLegacy(feePayer: string, ixs: unknown[]) {
   const { rise, kit } = await sdk();
-  const { value: bh } = await (await rpc()).getLatestBlockhash({ commitment: 'confirmed' }).send();
+  const { value: bh } = await (await rpc()).getLatestBlockhash({ commitment: 'confirmed' }).send(limit());
   const price = new Uint8Array(9);
   price[0] = 3;
   new DataView(price.buffer).setBigUint64(1, BigInt(config.priorityMicroLamports), true);
@@ -83,13 +93,14 @@ export async function sendAndConfirm(signed: any) {
   const r = await rpc();
   const sig = kit.getSignatureFromTransaction(signed);
   try {
-    await r.sendTransaction(kit.getBase64EncodedWireTransaction(signed), { encoding: 'base64', maxRetries: 3n, preflightCommitment: 'confirmed' }).send();
+    await r.sendTransaction(kit.getBase64EncodedWireTransaction(signed), { encoding: 'base64', maxRetries: 3n, preflightCommitment: 'confirmed' }).send(limit());
   } catch (e) {
-    throw new VenueError('rejected', `Solana did not accept the transaction: ${(e as Error).message}`);
+    // No answer is not a refusal: the transaction may be on its way, so its status is still read below.
+    if ((e as Error).name !== 'TimeoutError') throw new VenueError('rejected', `Solana did not accept the transaction: ${(e as Error).message}`);
   }
-  for (let i = 0; i < 45; i++) {
+  for (const end = Date.now() + 45_000; Date.now() < end; ) {
     await new Promise((res) => setTimeout(res, 1000));
-    const { value } = await r.getSignatureStatuses([sig]).send();
+    const value = await r.getSignatureStatuses([sig]).send({ abortSignal: AbortSignal.timeout(5_000) }).then((x: any) => x.value, () => null);
     const st = value?.[0];
     if (st?.err) throw new VenueError('rejected', `The transaction failed on Solana: ${JSON.stringify(st.err, (_, v) => (typeof v === 'bigint' ? String(v) : v))}`);
     if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) return sig as string;
@@ -110,7 +121,7 @@ export async function positionAuthority(wallet: string) {
   const { rise } = await sdk();
   const c = await phoenixClient();
   const pda = await c.pda.getTraderAddress({ authority: wallet, traderPdaIndex: 0, subaccountIndex: 0, phoenixProgramAddress: c.pda.getProgramAddress() });
-  const acct = await c.rpc.accounts.fetchAccount(pda);
+  const acct: any = await timed(c.rpc.accounts.fetchAccount(pda), 'Phoenix trader account');
   const data = acct?.data ?? acct;
   return data ? String(rise.getTraderDecoder().decode(data).positionAuthority) : null;
 }

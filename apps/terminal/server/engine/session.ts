@@ -108,6 +108,10 @@ export class Session {
     clearInterval(this.timer);
     for (const c of this.clients.values()) c.close();
   }
+  /** A Kill is running now: a second one would return before it is done. */
+  get killRunning() {
+    return this.killing;
+  }
 
   /** (Re)build one venue's client: paper always connects; live needs an active stored key. */
   async connectVenue(v: Venue) {

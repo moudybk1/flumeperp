@@ -103,3 +103,16 @@ test('pairs: slices under 10 USD are refused; both legs use the coarser lot; a l
   assert.deepEqual(sizes(), [0, 0]);
   p.stop();
 });
+
+// ── QA group B ───────────────────────────────────────────────────────────────
+
+test('Kill: a second one while the first runs is told so', async () => {
+  const { s } = await open();
+  assert.equal(s.killRunning, false);
+  const k = s.kill('manual');
+  assert.equal(s.killRunning, true);
+  await k;
+  assert.equal(s.killRunning, false);
+  s.resume();
+});
+

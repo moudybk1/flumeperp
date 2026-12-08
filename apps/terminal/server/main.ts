@@ -366,6 +366,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (key === 'POST /api/kill') {
     await readJson(req);
+    if (s.killRunning) throw new HttpError(409, 'kill_running', 'Kill already running: it is cancelling orders and closing positions now.');
     return json(res, 200, await s.kill('manual'));
   }
   if (key === 'POST /api/resume') {
