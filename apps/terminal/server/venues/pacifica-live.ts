@@ -117,6 +117,8 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
   const listeners: ((f: VenueFill) => void)[] = [];
   const leverageSet = new Map<string, number>();
   let fillsRead = ''; // positions and order fills as of the last fills read
+  let fillsDue = 0; // reads still owed since the account last moved without a new fill showing
+  let freshAt = 0; // when a read last found a new fill
   const post = (path: string, type: string, data: Record<string, unknown>) => pacificaPost(o.network, path, signedBody(type, data, o.wallet, o.agent, o.agent.address));
 
   async function refresh(): Promise<AccountState> {
@@ -128,10 +130,13 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
     last = {
       equityUsd: Number(acct.account_equity ?? acct.balance ?? 0),
       availableUsd: Number(acct.available_to_spend ?? 0),
+      // Spot SOL on deposit, inside account_equity (0.019908 balance + 30.455 spot = 30.474908 equity, read 2026-12-08).
+      collateralUsd: acct.spot_market_value == null ? null : Number(acct.spot_market_value),
       positions: (positions ?? []).map((p: any) => ({ sym: p.symbol, size: Number(p.amount) * (p.side === 'ask' ? -1 : 1), entryPrice: Number(p.entry_price) })),
       orders: (orders ?? []).map((x: any): OpenOrder => {
-        // Stop and take-profit orders list here too (order_type stop_*); a market one has no price of its own.
-        const trigger = String(x.order_type ?? '').startsWith('stop') && Number(x.stop_price) > 0 ? Number(x.stop_price) : undefined;
+        // Stop and take-profit orders list here too (order_type stop_loss_* or take_profit_*, the latter seen live as
+        // take_profit_market); a market one has no price of its own.
+        const trigger = /^(stop|take_profit)/.test(String(x.order_type ?? '')) && Number(x.stop_price) > 0 ? Number(x.stop_price) : undefined;
         return {
           ref: x.client_order_id ?? String(x.order_id),
           sym: x.symbol,
@@ -148,21 +153,34 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       at: Date.now(),
     };
     // A fill moves a position or an order's filled amount. Fills are read only then: /trades/history costs about 10 of
-    // the 100 credits a minute Pacifica gives an IP, and reading it every 5 s alone ran past that.
-    const moved = JSON.stringify([last.positions, last.orders.map((x) => [x.ref, x.filled])]);
+    // the 100 credits a minute Pacifica gives an IP, and reading it every 5 s alone ran past that. The history can trail
+    // the account: after a move it is read at up to four refreshes (20 s) until a new fill shows; the 60 s backstop after.
+    // Once at connect, and once for a move a read has just explained.
+    const moved = JSON.stringify([last.positions.map((p) => [p.sym, p.size]), last.orders.filter((x) => x.filled > 0).map((x) => [x.ref, x.filled])]);
     if (moved !== fillsRead) {
+      fillsDue = fillsRead === '' || Date.now() - freshAt < 10_000 ? 1 : 4;
       fillsRead = moved;
-      void pollFills().catch(() => (fillsRead = '')); // a failed read is tried again on the next refresh
+    }
+    if (fillsDue > 0) {
+      fillsDue--;
+      void pollFills().then(
+        (n) => n > 0 && (fillsDue = 0),
+        () => (fillsDue = Math.max(fillsDue, 1)), // a failed read is tried again on the next refresh
+      );
     }
     return last;
   }
 
+  /** Read the fills since the last one; returns how many were new. */
   async function pollFills() {
     const rows = await pacificaGet(o.network, `/trades/history?account=${o.wallet}&start_time=${since}&limit=100`);
+    let fresh = 0;
     for (const t of rows ?? []) {
       const id = `pacifica:${t.history_id}`;
       if (seen.has(id)) continue;
       seen.add(id);
+      fresh++;
+      freshAt = Date.now();
       since = Math.max(since, Number(t.created_at) - 60_000);
       const f: VenueFill = {
         id,
@@ -178,6 +196,7 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       };
       for (const cb of listeners) cb(f);
     }
+    return fresh;
   }
 
   return {

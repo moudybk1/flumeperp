@@ -5,7 +5,17 @@ import type { Side, Venue } from '../engine/router.ts';
 export type Position = { sym: string; size: number; entryPrice: number }; // size signed, negative = short
 /** trigger: set on a stop or take-profit order the venue holds; it fires a reduce-only market order there. */
 export type OpenOrder = { ref: string; sym: string; side: Side; size: number; filled: number; price: number; reduceOnly: boolean; external: boolean; at: number; trigger?: number };
-export type AccountState = { equityUsd: number; availableUsd: number; positions: Position[]; orders: OpenOrder[]; at: number };
+export type AccountState = {
+  equityUsd: number;
+  availableUsd: number;
+  positions: Position[];
+  orders: OpenOrder[];
+  at: number;
+  /** Collateral other than USD (SOL on deposit) inside equityUsd, at market value; null while it cannot be valued. */
+  collateralUsd?: number | null;
+  /** Positions the venue shows outside the account Flume trades (a Phoenix isolated subaccount): Flume cannot close them. */
+  unmanaged?: Position[];
+};
 
 export type OrderRequest = {
   sym: string;

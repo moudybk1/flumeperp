@@ -106,6 +106,12 @@ export class Session {
   private timer?: NodeJS.Timeout;
   private warnedDay = '';
   private silentSince = new Map<Venue, number>();
+  // Journal check, per `venue:sym`: the venue's position less the fills Flume booked, taken while no order was on its
+  // way, and when that stopped holding. See checkJournal.
+  private offsets = new Map<string, number>();
+  private offsetSeen = new Map<string, { offset: number; since: number }>(); // the offset seen, unchanged since, before one is adopted
+  private mismatchSince = new Map<string, number>();
+  private outsideSaid = new Map<Venue, string>();
   private connectTriedAt = new Map<Venue, number>();
   ready: Promise<void> = Promise.resolve();
   private fillListeners = new Set<(orderId: string | null, f: VenueFill) => void>();
@@ -137,6 +143,7 @@ export class Session {
   async connectVenue(v: Venue) {
     this.clients.get(v)?.close();
     this.clients.delete(v);
+    this.forgetJournal(v); // a new client, perhaps a new key or a reset paper account: offsets are taken afresh
     this.connectTriedAt.set(v, Date.now());
     const was = this.venueState.get(v)!.state;
     let client: VenueClient | null;
@@ -229,11 +236,14 @@ export class Session {
     // Each venue is measured against its own first equity of the day (venue_days, kept by the tick). A venue connected
     // at noon starts from its noon equity, and one that drops out keeps the loss it had: neither moves the total.
     const d = today();
-    const rows = all<{ start_equity: number; equity: number; transfers: number }>('select start_equity, equity, transfers from venue_days where user_id = ? and day = ?', this.user.id, d);
-    const sum = (k: 'start_equity' | 'equity' | 'transfers') => rows.reduce((n, r) => n + r[k], 0);
-    const equity = rows.length ? sum('equity') : this.equity();
-    // Money moved in or out since then is not a result: it moves the start, not the loss.
-    const startEquity = rows.length ? sum('start_equity') + sum('transfers') : equity;
+    const rows = all<{ start_equity: number; equity: number; transfers: number; start_collateral: number | null; collateral: number | null }>(
+      'select start_equity, equity, transfers, start_collateral, collateral from venue_days where user_id = ? and day = ?',
+      this.user.id, d,
+    );
+    const equity = rows.length ? rows.reduce((n, r) => n + r.equity, 0) : this.equity();
+    // Money moved in or out since then is not a result: it moves the start, not the loss. Nor is collateral other than
+    // USD (SOL on deposit): it counts at today's price at both ends, so neither its price nor SOL moved in or out shows.
+    const startEquity = rows.length ? rows.reduce((n, r) => n + r.start_equity + r.transfers + (r.collateral ?? 0) - (r.start_collateral ?? r.collateral ?? 0), 0) : equity;
     return { day: d, startEquity, equity, lossUsd: Math.max(0, startEquity - equity), limitUsd: this.settings().dailyLossUsd };
   }
   /** Net size each running plan holds per venue and market, from its own fills: who manages which part of a position. */
@@ -315,7 +325,9 @@ export class Session {
     let r: Route | null = null;
     let price: number;
     if (type === 'market') {
-      const books = routableBooks(this.allFeeds(), o.sym, (v, live) => (live || emergency) && this.clients.has(v) && (venue === 'auto' || v === venue));
+      // A venue whose booked fills disagree with its position opens nothing: an automatic route goes to the other one.
+      const doubt = (v: Venue) => !emergency && !o.reduceOnly && this.journalDoubt(v, o.sym);
+      const books = routableBooks(this.allFeeds(), o.sym, (v, live) => (live || emergency) && this.clients.has(v) && (venue === 'auto' || v === venue) && (venue !== 'auto' || !doubt(v)));
       if (venue !== 'auto' && !books.find((b) => b.venue === venue)?.tradable) {
         throw new RiskError(`${NAMES[venue]}'s prices are stale; Flume does not trade on old data.`, 'venue');
       }
@@ -331,6 +343,9 @@ export class Session {
       price = o.price!;
     }
     const v = venue as Venue;
+    if (!o.reduceOnly && !emergency && this.journalDoubt(v, o.sym)) {
+      throw new RiskError(`Flume's booked ${o.sym} fills on ${NAMES[v]} disagree with the position ${NAMES[v]} reports; Flume opens nothing there until they agree.`, 'venue');
+    }
     const client = this.clients.get(v)!;
     const st = client.state();
     if (!o.reduceOnly && (!st || Date.now() - st.at > STALE_ACCOUNT_MS)) {
@@ -579,7 +594,9 @@ export class Session {
       this.saveSettings({ killed: { ...killed, pending } });
       if (!before || !pending) {
         const failed = results.filter((r) => !r.ok).map((r) => `${NAMES[r.venue]}: ${r.error}`).join('; ');
-        const text = before ? `Kill (${killed.reason}) finished: every position is closed now.` : `Kill (${reason}). ${failed ? `${failed}.${pending ? ' Trying again every 15 s.' : ''}` : 'Orders cancelled, positions closed.'}`;
+        const outside = [...this.clients].flatMap(([v, c]) => (c.state()?.unmanaged ?? []).map((p) => `${NAMES[v]} ${p.sym} ${Number(p.size.toPrecision(6))}`)).join(', ');
+        const text = (before ? `Kill (${killed.reason}) finished: every position is closed now.` : `Kill (${reason}). ${failed ? `${failed}.${pending ? ' Trying again every 15 s.' : ''}` : 'Orders cancelled, positions closed.'}`) +
+          (outside ? ` Left open on isolated subaccounts Flume cannot close: ${outside}. Close them on the venue.` : '');
         alert(this.user.id, 'killed', text, { reason: killed.reason, results });
         this.push('killed', { reason: killed.reason, at: killed.at, results });
       }
@@ -646,11 +663,20 @@ export class Session {
       // A missing or zero equity (an answer without the field) is no reading: it would count the whole account as lost.
       // Paper values a position at its entry price until the venue's book arrives: no day row from that either, or the
       // first tick after a restart across midnight would start the day at entry prices (a phantom loss once the books come).
-      if (st.equityUsd > 0 && st.positions.every((p) => midOf(this.feed(v), p.sym) !== null)) {
+      // Collateral that cannot be valued (no price for it) is no reading either.
+      const collateral = st.collateralUsd === undefined ? 0 : st.collateralUsd;
+      if (st.equityUsd > 0 && collateral !== null && st.positions.every((p) => midOf(this.feed(v), p.sym) !== null)) {
         run(
-          'insert into venue_days (user_id, day, venue, start_equity, equity, started_at) values (?, ?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
-          this.user.id, d, v, st.equityUsd, st.equityUsd, st.at,
+          `insert into venue_days (user_id, day, venue, start_equity, equity, started_at, start_collateral, collateral) values (?, ?, ?, ?, ?, ?, ?, ?)
+           on conflict(user_id, day, venue) do update set equity = excluded.equity, collateral = excluded.collateral, start_collateral = coalesce(start_collateral, excluded.collateral)`,
+          this.user.id, d, v, st.equityUsd, st.equityUsd, st.at, collateral, collateral,
         );
+      }
+      // Positions the venue shows outside the account Flume trades: said once, and again whenever they change.
+      const outside = (st.unmanaged ?? []).map((p) => `${p.sym} ${Number(p.size.toPrecision(6))}`).sort().join(', ');
+      if (outside !== (this.outsideSaid.get(v) ?? '')) {
+        this.outsideSaid.set(v, outside);
+        if (outside) alert(this.user.id, 'unmanaged', `${NAMES[v]} shows ${outside} on an isolated subaccount. Flume cannot trade or close it, the Kill included: close it on ${NAMES[v]} itself.`, { venue: v, positions: st.unmanaged });
       }
       // An account the venue has stopped reporting: say so, once, and say when it is back.
       const vs = this.venueState.get(v)!;
@@ -692,7 +718,65 @@ export class Session {
       this.silentSince.set(v, since);
       if (!s.killed && now - since > 30_000) void this.kill(`stale_data:${v}`);
     }
+    this.checkJournal(now);
     this.push('account', this.account());
+  }
+
+  /**
+   * What a venue held before Flume's journal began is a fixed offset between its position and the fills Flume booked.
+   * When that offset moves, a fill was booked wrong or not at all (Phoenix fills were once booked 100 times too small,
+   * and a pair plan bought its leg twice on them): every plan size read from the journal is then false. Only the
+   * markets Flume trades are checked. An offset is adopted once it has held for 30 s with no Flume order in the last
+   * 30 s: a fill trails its position by seconds (Phoenix: up to about 15), and an offset taken in between would be off.
+   * A fill trails here too, so disagreement worth $1 counts only after 20 s (nothing new opens there), and after 90 s
+   * the Kill closes on the venues' own positions.
+   */
+  private checkJournal(now: number) {
+    for (const [v, c] of this.clients) {
+      const st = c.state();
+      if (!st || now - st.at > STALE_ACCOUNT_MS) {
+        // No reading: what was disagreeing is timed again from the next fresh one, which may not hold the fills yet.
+        for (const k of this.mismatchSince.keys()) if (k.startsWith(`${v}:`)) this.mismatchSince.delete(k);
+        continue;
+      }
+      const booked = all<{ sym: string; net: number }>("select sym, sum(case side when 'buy' then size else -size end) net from fills where user_id = ? and venue = ? group by sym", this.user.id, v);
+      const quiet = !get("select 1 from orders where user_id = ? and venue = ? and kind != 'stop' and created_at > ?", this.user.id, v, now - 30_000);
+      for (const sym of config.markets) {
+        const key = `${v}:${sym}`;
+        const pos = st.positions.find((p) => p.sym === sym);
+        const offset = (pos?.size ?? 0) - (booked.find((b) => b.sym === sym)?.net ?? 0);
+        const px = midOf(this.feed(v), sym) ?? pos?.entryPrice ?? 0;
+        const same = (a: number | undefined) => a !== undefined && Math.abs(offset - a) * px < 1;
+        const base = this.offsets.get(key);
+        if (base === undefined) {
+          const seen = this.offsetSeen.get(key);
+          if (!seen || !same(seen.offset)) this.offsetSeen.set(key, { offset, since: now });
+          else if (quiet && now - seen.since >= 30_000) this.offsets.set(key, offset);
+          continue;
+        }
+        if (same(base)) {
+          this.mismatchSince.delete(key);
+          continue;
+        }
+        const since = this.mismatchSince.get(key) ?? now;
+        this.mismatchSince.set(key, since);
+        if (now - since < 90_000 || this.settings().killed) continue;
+        const held = pos?.size ?? 0;
+        const sig = (n: number) => Number(n.toPrecision(6));
+        alert(this.user.id, 'journal_mismatch', `${NAMES[v]} reports a ${sym} position of ${sig(held)}; the fills Flume booked there account for ${sig(held - (offset - base))}. Kill: Flume closes on ${NAMES[v]}'s own positions.`, { venue: v, sym, position: held, offset, base });
+        // Every offset is taken afresh once the Kill's own orders are 30 s old: one bad booking is not Killed twice.
+        for (const x of VENUES) this.forgetJournal(x);
+        void this.kill(`journal_mismatch:${v}`);
+      }
+    }
+  }
+  private forgetJournal(v: Venue) {
+    for (const m of [this.offsets, this.offsetSeen, this.mismatchSince]) for (const k of [...m.keys()]) if (k.startsWith(`${v}:`)) m.delete(k);
+  }
+  /** The fills booked for `sym` on `v` have disagreed with its position for 20 s: nothing new opens there. */
+  journalDoubt(v: Venue, sym: string) {
+    const since = this.mismatchSince.get(`${v}:${sym}`);
+    return since !== undefined && Date.now() - since >= 20_000;
   }
 
   // ── history (05-API §A.9) ──────────────────────────────────────────────────

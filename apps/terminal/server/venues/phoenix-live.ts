@@ -4,7 +4,7 @@
 import { config } from '../config.ts';
 import type { Venue } from '../engine/router.ts';
 import { getJson } from './feed.ts';
-import { VenueError, type AccountState, type OrderRequest, type VenueClient, type VenueFill } from './types.ts';
+import { VenueError, type AccountState, type OrderRequest, type Position, type VenueClient, type VenueFill } from './types.ts';
 
 const API = 'https://perp-api.phoenix.trade/v1';
 type Sdk = { rise: any; kit: any };
@@ -158,7 +158,24 @@ const lotDecimals = () => {
   lotsP.catch(() => (lotsP = null));
   return lotsP;
 };
+/** A market's lot decimals; Phoenix's list is read again once for a market it did not have (listed since). */
+async function decimalsOf(sym: string) {
+  let d = (await lotDecimals()).get(sym);
+  if (d === undefined) {
+    lotsP = null;
+    d = (await lotDecimals()).get(sym);
+  }
+  if (d === undefined) throw new VenueError('unavailable', `Phoenix lists no lot size for ${sym}.`);
+  return d;
+}
 const num = (x: any) => (x == null ? 0 : typeof x === 'number' ? x : typeof x === 'object' ? Number(x.ui ?? x.value ?? 0) : Number(x));
+/** A size floored to the market's lot, as the base-unit string Phoenix takes. Decimals run negative on some markets (PUMP: -2, a lot of 100). */
+export function baseUnitsOf(size: number, dec: number) {
+  const lot = 10 ** -dec;
+  return (Math.floor(size / lot + 1e-9) * lot).toFixed(Math.max(0, dec));
+}
+/** A Phoenix timestamp in ms: an ISO string today; the SDK also allows Unix seconds or milliseconds. */
+const msOf = (t: any) => (typeof t === 'number' || /^\d+$/.test(String(t)) ? Number(t) * (Number(t) < 1e12 ? 1000 : 1) : Date.parse(t));
 
 /**
  * One fill from GET /users/{wallet}/trades_v2. Its baseLotsDelta is already in base units despite the name ("0.23" for
@@ -176,7 +193,7 @@ export function phoenixFill(t: any): VenueFill {
     fee: Math.abs(num(t.fees)),
     liquidity: String(t.liquidity ?? '').toLowerCase().includes('maker') ? 'maker' : 'taker',
     orderRef: t.signature ?? null,
-    ts: typeof t.timestamp === 'number' ? t.timestamp * (t.timestamp < 1e12 ? 1000 : 1) : Date.parse(t.timestamp),
+    ts: msOf(t.timestamp),
   };
 }
 
@@ -209,15 +226,33 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
   }
 
   async function refresh(): Promise<AccountState> {
-    const [s, dec] = await Promise.all([traderState(o.wallet), lotDecimals()]);
-    const sub = s?.snapshot?.subaccounts?.find((x: any) => x.subaccountIndex === 0) ?? s?.snapshot?.subaccounts?.[0];
+    const s = await traderState(o.wallet);
+    const subs: any[] = s?.snapshot?.subaccounts ?? [];
+    // Subaccount 0 is the cross account Flume's delegate trades. Each isolated subaccount is a trader account of its own
+    // that the delegate has no authority over: what it holds is shown, never traded or closed.
+    const sub = subs.find((x) => (x.subaccountIndex ?? 0) === 0);
     if (!sub) throw new VenueError('no_account', 'No Phoenix account for this wallet yet. Open and fund it on phoenix.trade first.');
-    const equity = num(sub.margin?.portfolioValue ?? sub.margin?.effectiveCollateral ?? sub.collateral);
-    const initial = num(sub.margin?.initialMargin);
+    const read = async (x: any): Promise<Position[]> =>
+      (await Promise.all((x.positions ?? []).map(async (p: any) => ({ sym: p.symbol, size: num(p.basePositionLots) / 10 ** (await decimalsOf(p.symbol)), entryPrice: num(p.entryPriceUsd) || o.mid(p.symbol) || 0 })))).filter((p) => p.size !== 0);
+    // Spot collateral (SOL on deposit) at the market's mid: unknown, and so no daily-loss reading, without one.
+    let collateralUsd: number | null = 0;
+    for (const c of sub.spotCollaterals ?? []) {
+      const amount = num(c.balance) / 10 ** Number(c.decimals ?? 0);
+      const px = amount ? o.mid(c.symbol) : 0;
+      collateralUsd = collateralUsd === null || px === null ? null : collateralUsd + amount * px;
+    }
+    // margin is an optional enrichment of the HTTP answer. Without it there is no USD figure to read (`collateral` is
+    // in micro-USD quote lots): the account keeps its last state, and goes stale, rather than take a wrong balance.
+    const m = sub.margin;
+    if (!m?.portfolioValue || !m?.effectiveCollateral) throw new VenueError('unavailable', 'Phoenix answered without the account margin.');
     last = {
-      equityUsd: equity,
-      availableUsd: equity - initial,
-      positions: (sub.positions ?? []).map((p: any) => ({ sym: p.symbol, size: num(p.basePositionLots) / 10 ** (dec.get(p.symbol) ?? 0), entryPrice: num(p.entryPriceUsd) })).filter((p: any) => p.size !== 0),
+      equityUsd: num(m.portfolioValue),
+      // What Phoenix checks an order against: collateral after its haircut on non-USDC assets, less margin in use.
+      availableUsd: num(m.effectiveCollateral) - num(m.initialMargin),
+      collateralUsd,
+      positions: await read(sub),
+      // An isolated position in a market Phoenix's list lacks is left out rather than taking the account down with it.
+      unmanaged: (await Promise.all(subs.filter((x) => x !== sub).map((x) => read(x).catch(() => [])))).flat(),
       orders: [], // market orders only through the delegate; resting orders live on Pacifica
       at: Date.now(),
     };
@@ -227,6 +262,7 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
   async function pollFills() {
     const r = await getJson(`${API}/users/${o.wallet}/trades_v2?trader_pda_index=0&subaccount_index=0&limit=100`);
     for (const t of r?.data ?? r?.trades ?? (Array.isArray(r) ? r : [])) {
+      if ((t.subaccountIndex ?? 0) !== 0 || (t.traderPdaIndex ?? 0) !== 0) continue; // an isolated subaccount's trade: not this account's
       const f = phoenixFill(t);
       const fresh = !seen.has(f.id) && f.ts >= since - 5_000;
       seen.add(f.id);
@@ -275,10 +311,11 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
       const { rise } = await sdk();
       const c = await phoenixClient();
       const k = await signers();
-      const dec = (await lotDecimals()).get(r.sym) ?? 0;
-      const baseUnits = (Math.floor(r.size * 10 ** dec + 1e-9) / 10 ** dec).toFixed(dec);
+      const baseUnits = baseUnitsOf(r.size, await decimalsOf(r.sym));
       if (Number(baseUnits) <= 0) throw new VenueError('rejected', `The size is below Phoenix's lot for ${r.sym}.`);
       const m = o.mid(r.sym);
+      // Without a mid there is no price limit: only a close goes out then, as it must.
+      if (!m && !r.reduceOnly) throw new VenueError('rejected', `No Phoenix price for ${r.sym}; Flume opens nothing without a price limit.`);
       const priceLimitUsd = m ? (r.side === 'buy' ? m * (1 + r.slippageBps / 10_000) : m * (1 - r.slippageBps / 10_000)) : null;
       const orderPacket = await c.orderPackets.buildMarketOrderPacket({
         symbol: r.sym,
@@ -326,12 +363,13 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
         const r = await getJson(`${API}/trader/${o.wallet}/collateral-history-v2?pdaIndex=0&limit=100${cursor ? `&nextCursor=${encodeURIComponent(cursor)}` : ''}`);
         const rows: any[] = Array.isArray(r?.data) ? r.data : [];
         for (const x of rows) {
-          if (Date.parse(x.timestamp) < sinceMs || (x.traderSubaccountIndex ?? 0) !== 0) continue;
-          if (x.category === 'deposit') usd += Math.abs(num(x.valueUsd));
-          else if (x.category === 'withdrawal') usd -= Math.abs(num(x.valueUsd));
-          else if (x.category === 'transfer' && x.symbol === 'USDC') usd += num(x.amount) / 1e6;
+          // USDC only, by its signed amount (6 decimals): deposits, withdrawals, transfers, and the USDC side of a swap or
+          // a collateral liquidation. Other collateral is valued at today's price at both ends of the day, so the SOL
+          // side of the same events moves nothing: a swap is no result, as it is no transfer.
+          if (msOf(x.timestamp) < sinceMs || (x.traderSubaccountIndex ?? 0) !== 0 || x.symbol !== 'USDC') continue;
+          usd += num(x.amount) / 1e6;
         }
-        if (!r?.hasMore || !r.nextCursor || Date.parse(rows[rows.length - 1]?.timestamp) < sinceMs) break;
+        if (!r?.hasMore || !r.nextCursor || msOf(rows[rows.length - 1]?.timestamp) < sinceMs) break;
         cursor = String(r.nextCursor);
       }
       if (!Number.isFinite(usd)) throw new VenueError('unavailable', 'Phoenix collateral history is not readable.');

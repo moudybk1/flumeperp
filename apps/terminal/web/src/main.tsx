@@ -160,7 +160,7 @@ function Shell() {
                 <small>Equity</small>
                 <b className="num">{fmtUsd(account.equityUsd)}</b>
               </span>
-              <span className="topbar-stat topbar-today" title="Change in equity since 00:00 UTC">
+              <span className="topbar-stat topbar-today" title="Result since 00:00 UTC: deposits, withdrawals and the price of collateral such as SOL left out">
                 <small>Today</small>
                 <b className={`num ${today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}`}>
                   {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}

@@ -358,12 +358,17 @@ test("the venues' deposit and withdrawal records, shaped as mainnet answers them
       next_cursor: 'c2',
     },
     'cursor=c2': { success: true, data: [{ event_type: 'subaccount_transfer', amount: '-50', created_at: since + 1_000 }, { event_type: 'deposit', amount: '999', created_at: since - 1_000 }], has_more: true, next_cursor: 'c3' },
-    // Phoenix, newest first; a transfer has no USD value, only base units.
+    // Phoenix, newest first; a transfer has no USD value, only base units. A SOL deposit (as mainnet shows one) is
+    // collateral the day values at both ends, not a transfer.
     'collateral-history-v2?pdaIndex=0&limit=100': {
       data: [
-        { category: 'withdrawal', valueUsd: '-200', timestamp: iso(since + 5_000), traderSubaccountIndex: 0 },
+        { category: 'withdrawal', symbol: 'USDC', amount: -200_000_000, valueUsd: '-200', timestamp: iso(since + 5_000), traderSubaccountIndex: 0 },
+        { category: 'deposit', symbol: 'SOL', amount: 500000000, valueUsd: 29.64, timestamp: iso(since + 4_000), traderSubaccountIndex: 0 },
+        // A USDC → SOL swap: the USDC leaves the USD part as the SOL enters the collateral. Neither is a result.
+        { category: 'swap', symbol: 'USDC', amount: -30_000_000, valueUsd: null, timestamp: iso(since + 3_500), traderSubaccountIndex: 0 },
+        { category: 'swap', symbol: 'SOL', amount: 500000000, valueUsd: null, timestamp: iso(since + 3_500), traderSubaccountIndex: 0 },
         { category: 'transfer', symbol: 'USDC', amount: 50_000_000, valueUsd: null, timestamp: iso(since + 2_000), traderSubaccountIndex: 0 },
-        { category: 'deposit', valueUsd: '75', timestamp: iso(since - 10_000), traderSubaccountIndex: 0 },
+        { category: 'deposit', symbol: 'USDC', amount: 75_000_000, valueUsd: '75', timestamp: iso(since - 10_000), traderSubaccountIndex: 0 },
       ],
       hasMore: false,
     },
@@ -380,7 +385,7 @@ test("the venues' deposit and withdrawal records, shaped as mainnet answers them
     assert.equal(await pac.transfers!(since), -300 + 100 + 20 - 50);
     assert.equal(asked.length, 2, 'stops at the first page older than since');
     const phx = phoenixLive({ wallet: 'W', delegateSecret: new Uint8Array(64), feePayerSecret: null, mid: () => null, markets: [] });
-    assert.equal(await phx.transfers!(since), -200 + 50);
+    assert.equal(await phx.transfers!(since), -200 - 30 + 50);
   } finally {
     globalThis.fetch = real;
   }
@@ -437,16 +442,21 @@ test("Pacifica: a scalp's stop and target go to /positions/tpsl on the closing s
 });
 
 test('Pacifica: stop orders list with their trigger, cancel on the stop path, and the Kill takes them too', async () => {
-  const f = stubFetch((url) => [200, { success: true, data: url.includes('/orders?') ? [{ order_id: 7, client_order_id: 's-9', symbol: 'SOL', side: 'ask', initial_amount: '1', price: '0', stop_price: '95', order_type: 'stop_loss_market', reduce_only: true }] : url.includes('/positions?') ? [] : {} }]);
+  const stop = { order_id: 7, client_order_id: 's-9', symbol: 'SOL', side: 'ask', initial_amount: '1', price: '0', stop_price: '95', order_type: 'stop_loss_market', reduce_only: true };
+  const target = { ...stop, order_id: 8, client_order_id: 't-9', stop_price: '105', order_type: 'take_profit_market' }; // as Pacifica lists one live
+  const f = stubFetch((url) => [200, { success: true, data: url.includes('/orders?') ? [stop, target] : url.includes('/positions?') ? [] : {} }]);
   try {
     const c = pacificaLive({ network: 'testnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32).fill(3)), builderCode: null });
     const s = await c.refresh();
-    assert.deepEqual(s.orders.map((o) => [o.ref, o.trigger, o.price, o.reduceOnly]), [['s-9', 95, 95, true]]);
+    assert.deepEqual(s.orders.map((o) => [o.ref, o.trigger, o.price, o.reduceOnly]), [['s-9', 95, 95, true], ['t-9', 105, 105, true]]);
     await c.cancel('SOL', 's-9');
     assert.ok(f.calls.at(-1)!.url.endsWith('/orders/stop/cancel'));
+    await c.cancel('SOL', 't-9');
+    assert.ok(f.calls.at(-1)!.url.endsWith('/orders/stop/cancel'), 'a take-profit cancels on the stop path too');
+    const before = f.calls.length;
     await c.cancelAll();
     assert.ok(f.calls.some((x) => x.url.endsWith('/orders/cancel_all')));
-    assert.ok(f.calls.at(-1)!.url.endsWith('/orders/stop/cancel'), 'the stop goes with the Kill');
+    assert.deepEqual(f.calls.slice(before).filter((x) => x.url.endsWith('/orders/stop/cancel')).map((x) => x.body.client_order_id).sort(), ['s-9', 't-9'], 'stop and target go with the Kill');
   } finally {
     f.restore();
   }
@@ -550,4 +560,39 @@ test('Phoenix: a trades_v2 fill is booked at its size in SOL, not divided by the
   assert.deepEqual([buy.side, buy.size, buy.price, buy.fee, buy.ts], ['buy', 0.23, 60.97, 0.004909, Date.parse('2026-12-08T18:12:32Z')]);
   const sell = phoenixFill({ marketSymbol: 'SOL', fillId: 'b', signature: 's2', timestamp: '2026-12-08T18:15:34Z', baseLotsDelta: '-0.47', price: '60.94', fees: '0.010025', liquidity: 'taker' });
   assert.deepEqual([sell.side, sell.size, sell.id], ['sell', 0.47, 'phoenix:b']);
+});
+
+import { phoenixLive } from '../server/venues/phoenix-live.ts';
+test('Phoenix: free margin is collateral after its haircut; an answer without margin is no balance', async () => {
+  // Read off mainnet, 2026-12-08: 0.5 SOL collateral, a 20% haircut, no position. `collateral` is micro-USD quote lots.
+  const usd = (ui: string) => ({ value: String(Math.round(Number(ui) * 1e6)), decimals: 6, ui });
+  let margin: object | undefined = { portfolioValue: usd('30.343093'), effectiveCollateral: usd('24.265093'), initialMargin: usd('0') };
+  const f = stubFetch((url) =>
+    url.includes('/view/exchange/markets') ? [200, [{ symbol: 'SOL', baseLotsDecimals: 2 }]]
+    : [200, { snapshot: { subaccounts: [
+        { subaccountIndex: 2, positions: [{ symbol: 'SOL', basePositionLots: '885', entryPriceUsd: usd('59') }] }, // isolated: listed first, never taken for the cross account
+        { subaccountIndex: 0, collateral: '-46907', spotCollaterals: [{ symbol: 'SOL', balance: '500000000', decimals: 9 }], margin, positions: [{ symbol: 'SOL', basePositionLots: '-25', entryPriceUsd: usd('60.94') }] },
+      ] } }],
+  );
+  try {
+    const c = phoenixLive({ wallet: 'W', delegateSecret: new Uint8Array(64), feePayerSecret: null, mid: () => 60, markets: ['SOL'] });
+    const s = await c.refresh();
+    assert.deepEqual([s.equityUsd, s.availableUsd, s.positions[0]!.size, s.positions[0]!.entryPrice], [30.343093, 24.265093, -0.25, 60.94]);
+    assert.equal(s.collateralUsd, 30, '0.5 SOL on deposit at the 60 mid');
+    assert.deepEqual(s.unmanaged, [{ sym: 'SOL', size: 8.85, entryPrice: 59 }]);
+    margin = undefined;
+    await assert.rejects(c.refresh(), { code: 'unavailable' });
+    assert.equal(c.state()!.equityUsd, 30.343093, 'the last state stays');
+  } finally {
+    f.restore();
+  }
+});
+
+import { baseUnitsOf } from '../server/venues/phoenix-live.ts';
+test('Phoenix: sizes floor to the lot, also where the lot decimals run negative', () => {
+  assert.equal(baseUnitsOf(0.2376, 2), '0.23');
+  assert.equal(baseUnitsOf(0.29, 2), '0.29', 'no float drift below a whole lot');
+  assert.equal(baseUnitsOf(1.23456, 4), '1.2345');
+  assert.equal(baseUnitsOf(250, -2), '200'); // PUMP: a lot of 100
+  assert.equal(baseUnitsOf(99, -2), '0');
 });

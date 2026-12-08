@@ -296,15 +296,24 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
         alert(uid, 'leg_lost', `Pair ${r.id} (${input.sym}): the ${NAMES[lost.venue]} leg is gone from the venue. Closing the other leg.`, { id: r.id });
       } else if (p <= -input.stopLossUsd) startClose(st, 'stop_loss');
       else if (input.takeProfitUsd > 0 && p >= input.takeProfitUsd) startClose(st, 'take_profit');
-      else if (Math.abs(open(long) + open(short)) * st.refPrice >= MIN_SLICE_USD && !inDoubt(r.id)) {
+      else if (Math.abs(open(long) + open(short)) * st.refPrice >= MIN_SLICE_USD && !inDoubt(r.id) && !s.journalDoubt(long.venue, input.sym) && !s.journalDoubt(short.venue, input.sym)) {
         // One leg filled less than the other (an order the venue took but never filled): top it up; after three
-        // failures close the pair. Not while an order's outcome is in doubt: its fill may still land.
+        // failures close the pair. Not while an order's outcome is in doubt: its fill may still land. Not while a venue's
+        // position disagrees with the fills booked there: the session's journal check deals with that.
         const key = open(long) + open(short) > 0 ? 'short' : 'long';
-        await sendLeg(r, st, key, Math.abs(open(long) + open(short)), false);
-        recountPair(r.id, st);
-        if (st.legs[key].failures >= 3) {
-          startClose(st, 'leg_failed');
-          alert(uid, 'leg_failed', `Pair ${r.id} (${input.sym}): the ${NAMES[st.legs[key].venue]} leg did not fill to match the other. Closing both legs.`, { id: r.id });
+        const leg = st.legs[key];
+        const other = Math.abs(open(key === 'long' ? short : long));
+        // The venue must show the shortfall too: a journal that books a fill short (Phoenix fills were once booked 100
+        // times too small) would otherwise buy the leg a second time. Its position may hold more than the plan's own.
+        const h = held(leg.venue, input.sym);
+        const missing = h === null ? 0 : Math.min(Math.abs(open(long) + open(short)), other - (leg.side === 'buy' ? h : -h));
+        if (missing * st.refPrice >= MIN_SLICE_USD) {
+          await sendLeg(r, st, key, missing, false);
+          recountPair(r.id, st);
+          if (leg.failures >= 3) {
+            startClose(st, 'leg_failed');
+            alert(uid, 'leg_failed', `Pair ${r.id} (${input.sym}): the ${NAMES[leg.venue]} leg did not fill to match the other. Closing both legs.`, { id: r.id });
+          }
         }
       }
       st.nextAt = now + 5_000;

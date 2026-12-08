@@ -35,6 +35,11 @@ create index if not exists events_user on events(user_id, id desc);
 if (!(db.prepare('pragma table_info(venue_days)').all() as { name: string }[]).some((c) => c.name === 'transfers')) {
   db.exec('alter table venue_days add column transfers real not null default 0; alter table venue_days add column started_at integer;');
 }
+// venue_days.start_collateral, collateral: non-USD collateral (SOL on deposit) inside the equities, at market value. The
+// day's result leaves out its price moves. A row from before these columns takes its start_collateral at its next tick.
+if (!(db.prepare('pragma table_info(venue_days)').all() as { name: string }[]).some((c) => c.name === 'collateral')) {
+  db.exec('alter table venue_days add column start_collateral real; alter table venue_days add column collateral real;');
+}
 
 type Row = Record<string, any>;
 const cache = new Map<string, ReturnType<DatabaseSync['prepare']>>();

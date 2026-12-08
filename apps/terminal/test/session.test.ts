@@ -417,3 +417,147 @@ test("agent: a scalp's stop and target rest on the venue; the stop it fires clos
     p.stop();
   }
 });
+
+test('journal check: fills booked wrong stop new orders after 20 s and Kill after 90 s, closing on the venue positions', async () => {
+  const { mock } = await import('node:test');
+  const { s, tick } = await open();
+  mock.timers.enable({ apis: ['Date'], now: Date.now() + 3_600_000 }); // past the 30 s quiet window of earlier tests' orders
+  try {
+    await tick();
+    mock.timers.tick(31_000);
+    await tick(); // quiet, and the same for 30 s: SOL's offset is taken at 0
+    await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+    run('update fills set size = size / 100 where user_id = ?', s.user.id); // a fill booked 100 times too small
+    await tick();
+    assert.equal(s.journalDoubt('pacifica', 'SOL'), false, 'a fill may still be on its way');
+    mock.timers.tick(15_000);
+    await tick();
+    assert.equal(s.journalDoubt('pacifica', 'SOL'), false, 'a fill can trail its position by seconds');
+    mock.timers.tick(6_000);
+    await tick();
+    assert.equal(s.journalDoubt('pacifica', 'SOL'), true);
+    await assert.rejects(s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' }), /disagree/);
+    assert.equal(s.journalDoubt('phoenix', 'SOL'), false, 'the other venue trades on');
+    assert.equal((await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'auto' })).venue, 'phoenix', 'an automatic route goes to the other venue');
+    mock.timers.tick(70_000);
+    await tick();
+    await until(() => !s.killRunning, 5_000);
+    assert.equal(s.settings().killed?.reason, 'journal_mismatch:pacifica');
+    assert.deepEqual(s.clients.get('pacifica')!.state()!.positions, [], "closed on Pacifica's own 1 SOL, not the 0.01 booked");
+    assert.deepEqual(s.clients.get('phoenix')!.state()!.positions, [], 'and the other venue too');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('daily loss: SOL on deposit moving in price is no loss; a row from before the collateral columns keeps what it had', async () => {
+  const { s, tick } = await open();
+  const real = s.clients.get('pacifica')!;
+  let collateral = 30; // SOL on deposit, at market value, inside the venue's equity
+  let traded = 0; // a trading result on top
+  s.clients.set('pacifica', Object.assign(Object.create(real), {
+    state: () => {
+      const st = real.state();
+      return st && { ...st, equityUsd: st.equityUsd + collateral + traded, collateralUsd: collateral };
+    },
+  }));
+  run('delete from venue_days where user_id = ?', s.user.id); // the session's first tick read the account without the SOL
+  await tick();
+  collateral = 20; // SOL down a third
+  await tick();
+  assert.equal(s.day().lossUsd, 0, 'a SOL price move is no trading loss');
+  traded = -5;
+  await tick();
+  assert.equal(s.day().lossUsd, 5);
+  run('update venue_days set start_collateral = null where user_id = ?', s.user.id); // as rows written before this
+  collateral = 10;
+  await tick(); // takes its start_collateral now: what the row had stays, frozen
+  const frozen = s.day().lossUsd;
+  assert.equal(frozen, 5 + 10 + 10, 'the old row counted SOL moves until now');
+  collateral = 5;
+  await tick();
+  assert.equal(s.day().lossUsd, frozen, 'and none from here on');
+  s.clients.set('pacifica', real);
+});
+
+test('isolated positions: Flume says it cannot close them, once, and the Kill names them as left open', async () => {
+  const { s, tick } = await open();
+  const real = s.clients.get('phoenix')!;
+  s.clients.set('phoenix', Object.assign(Object.create(real), {
+    state: () => {
+      const st = real.state();
+      return st && { ...st, unmanaged: [{ sym: 'SOL', size: 8.85, entryPrice: 59 }] };
+    },
+  }));
+  await tick();
+  await tick();
+  const said = () => all<{ detail: string }>("select detail from events where user_id = ? and kind = 'unmanaged'", s.user.id);
+  assert.equal(said().length, 1);
+  assert.match(JSON.parse(said()[0]!.detail).text, /SOL 8\.85 on an isolated subaccount/);
+  await s.kill('manual');
+  const killed = all<{ detail: string }>("select detail from events where user_id = ? and kind = 'killed'", s.user.id);
+  assert.match(JSON.parse(killed[0]!.detail).text, /Left open on isolated subaccounts Flume cannot close: Phoenix SOL 8\.85/);
+  s.clients.set('phoenix', real);
+});
+
+test('pairs: a leg the journal books short but the venue holds whole is not bought again (the Phoenix 100× fill bug)', async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  const v = p.startPair({ sym: 'SOL', longVenue: 'pacifica', shortVenue: 'phoenix', notionalUsd: 120, slices: 1, intervalSec: 2, stopLossUsd: 50, takeProfitUsd: 0 });
+  const plan = () => p.list().find((x) => x.id === v.id)!;
+  await until(() => plan().status === 'open', 40_000);
+  const sizes = () => [...s.clients.values()].map((x) => +(x.state()!.positions[0]?.size ?? 0).toFixed(9));
+  assert.deepEqual(sizes(), [1.2, -1.2]);
+  // As 2026-12-08: the short leg's fill booked 100 times too small, its order long past any doubt.
+  run("update fills set size = size / 100 where user_id = ? and venue = 'phoenix'", s.user.id);
+  run('update orders set created_at = created_at - 120000 where plan_id = ?', v.id);
+  const orders = () => all('select id from orders where plan_id = ?', v.id).length;
+  const before = orders();
+  await wait(7_000); // past the open phase's 5 s step
+  assert.equal(orders(), before, 'no top-up: Phoenix already holds the whole leg');
+  assert.deepEqual(sizes(), [1.2, -1.2]);
+  p.stop();
+});
+
+test('journal check: a position seen before its fill is booked is not taken as the offset; a reconnect starts afresh', async () => {
+  const { mock } = await import('node:test');
+  mock.timers.enable({ apis: ['Date'], now: Date.now() + 7_200_000 }); // before the session's own first tick
+  const { s, tick } = await open();
+  try {
+    const real = s.clients.get('pacifica')!;
+    let early = true; // the venue shows a hand-bought 1 SOL whose fill is not booked for 15 s
+    s.clients.set('pacifica', Object.assign(Object.create(real), {
+      state: () => {
+        const st = real.state();
+        return st && (early ? { ...st, positions: [{ sym: 'SOL', size: 1, entryPrice: 100 }] } : st);
+      },
+    }));
+    for (let i = 0; i < 3; i++) {
+      await tick();
+      mock.timers.tick(5_000);
+    }
+    early = false; // booked: the offset is 0 from here on
+    for (let i = 0; i < 25; i++) {
+      await tick();
+      mock.timers.tick(5_000);
+    }
+    assert.equal(s.settings().killed, null, 'no Kill from the offset seen before the fill was booked');
+    assert.equal(s.journalDoubt('pacifica', 'SOL'), false);
+
+    // A position, its offset taken; then Reset Paper empties the account while the fills stay: a new client, a new offset.
+    s.clients.set('pacifica', real);
+    await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+    for (let i = 0; i < 14; i++) {
+      await tick();
+      mock.timers.tick(5_000);
+    }
+    await s.resetPaper();
+    for (let i = 0; i < 25; i++) {
+      await tick();
+      mock.timers.tick(5_000);
+    }
+    assert.equal(s.settings().killed, null, 'no Kill after a reset');
+  } finally {
+    mock.timers.reset();
+  }
+});
