@@ -371,10 +371,8 @@ export default function Home() {
             <div className="terminal-bar">
               <FlumeLogo height={24} />
               <ul className="terminal-tabs">
-                <li aria-current="page">Markets</li>
-                <li>Trade</li>
-                <li>Delta-neutral</li>
-                <li>TWAP</li>
+                <li aria-current="page">Trade</li>
+                <li>Agentic</li>
                 <li>Venues</li>
                 <li>Risk</li>
                 <li>Activity</li>
