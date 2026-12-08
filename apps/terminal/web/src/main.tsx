@@ -43,8 +43,10 @@ function Shell() {
   }, [page]);
 
   // The other mode runs on its own server. Paper to live is the move that can cost money: confirm it first.
+  const switchUrl = config?.switchUrl;
   function switchMode(e: MouseEvent<HTMLAnchorElement>) {
-    if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) e.preventDefault();
+    if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) return e.preventDefault();
+    e.currentTarget.href = new URL(location.pathname + location.search, switchUrl!).href; // same page and market over there
   }
 
   const [killing, setKilling] = useState(false);
@@ -64,7 +66,8 @@ function Shell() {
     <div className={`app${page.path === '/' ? ' app-terminal' : ''}`}>
       <header className="topbar">
         <a className="topbar-logo" href="/" onClick={link('/')} aria-label="Flume, Trade">
-          <FlumeLogo height={22} />
+          <FlumeLogo height={22} className="logo-full" />
+          <FlumeLogo variant="icon" height={26} className="logo-mark" />
         </a>
         <nav className="topnav" aria-label="Terminal">
           {PAGES.map((p) => (
@@ -74,25 +77,24 @@ function Shell() {
           ))}
         </nav>
         <div className="topbar-right">
-          {config?.switchUrl ? (
-            <a
-              className={`mode-pill mode-switch ${live ? 'is-live' : 'is-paper'}`}
-              href={config.switchUrl}
-              onClick={switchMode}
-              title={live ? 'Mainnet, real funds. Switch to paper trading' : 'Simulated fills. Switch to mainnet: real funds'}
-              aria-label={live ? 'Live mode. Switch to paper trading' : 'Paper mode. Switch to mainnet, real funds'}
-            >
-              <i aria-hidden="true" />
-              {live ? 'Live' : 'Paper'}
-              <SwitchIcon />
-            </a>
-          ) : (
-            config && (
-              <span className={`mode-pill ${live ? 'is-live' : 'is-paper'}`} title={live ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
-                <i aria-hidden="true" />
-                {live ? 'Live' : 'Paper'}
-              </span>
-            )
+          {config && (
+            // Paper and mainnet run on their own servers: the mode not shown here is a link to the other one.
+            <div className={switchUrl ? 'mode-toggle' : undefined} role="group" aria-label="Trading mode">
+              {(['paper', 'live'] as const).map((m) =>
+                m === config.mode ? (
+                  <span key={m} className={`mode-pill is-${m}`} aria-current="true" title={m === 'live' ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
+                    <i aria-hidden="true" />
+                    {MODE_LABEL[m]}
+                  </span>
+                ) : (
+                  switchUrl && (
+                    <a key={m} className="mode-opt" href={switchUrl} onClick={switchMode} title={m === 'live' ? 'Switch to mainnet: real funds' : 'Switch to paper trading'}>
+                      {MODE_LABEL[m]}
+                    </a>
+                  )
+                ),
+              )}
+            </div>
           )}
           {account && (
             <>
@@ -236,6 +238,8 @@ function WalletMenu({ wallet }: { wallet: string }) {
   );
 }
 
+const MODE_LABEL = { paper: 'Paper', live: 'Mainnet' } as const;
+
 const icon = (d: string) => () => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={d} />
@@ -245,7 +249,6 @@ const StopIcon = icon('M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 
 const WalletIcon = icon('M2 5.25A1.5 1.5 0 0 1 3.5 3.75h9A1.5 1.5 0 0 1 14 5.25v6.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.75zM14 7.25h-2.75a1.25 1.25 0 0 0 0 2.5H14M4 3.75l6.5-2v2');
 const CopyIcon = icon('M5.75 5.75h7.5v7.5h-7.5zM10.25 5.75v-3h-7.5v7.5h3');
 const ExternalIcon = icon('M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.25 9.5v3.75h-8.5v-8.5H6.5');
-const SwitchIcon = icon('M4.75 5.75h8.5l-2.5-2.5M11.25 10.25h-8.5l2.5 2.5');
 const SignOutIcon = icon('M6.25 2.75h-3.5v10.5h3.5M10.5 5.25 13.25 8l-2.75 2.75M13.25 8H6.5');
 
 /**
