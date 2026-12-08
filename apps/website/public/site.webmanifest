@@ -1,5 +1,5 @@
 {
-  "name": "Flume \u2014 Multi-Venue Solana Perpetuals Terminal",
+  "name": "Flume | Multi-Venue Solana Perpetuals Terminal",
   "short_name": "Flume",
   "description": "One terminal for Solana perps. Every order routed to the cheaper of Pacifica and Phoenix after fees. Paper mode is live.",
   "start_url": "/",
