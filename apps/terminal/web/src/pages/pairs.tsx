@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { fmtDateTime, fmtFunding, fmtPrice, fmtSize, fmtUsd, fmtUsdFine, VENUE_NAMES, VENUES, type PlanView, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Badge } from '../ui.tsx';
+import { labelCells } from '../panels/activity.tsx';
 import { Choice, ChoiceCards, Heading, LeverageField, Line, MarketStep, MoneyField, num, onLotText, ReadNote, ReviewStep, SettingsStep, usePlanLeverage, usePlanLimits, useSetupMarket, useStart, Wizard } from './setup.tsx';
 
 const OUTCOME_TONE: Record<string, 'ok' | 'warn' | 'bad' | undefined> = { closed: 'ok', take_profit: 'ok', stop_loss: 'warn', leg_failed: 'bad', leg_lost: 'bad', close_incomplete: 'bad', killed: 'bad' };
@@ -234,17 +235,20 @@ export function PairCard({ p, busy, onClose }: { p: PlanView; busy: boolean; onC
           </tr>
         </thead>
         <tbody>
-          {legs.map((l) => (
-            <tr key={l.side}>
-              <td className={l.side === 'buy' ? 'up' : 'down'}>
-                {l.side === 'buy' ? 'Long' : 'Short'} · {VENUE_NAMES[l.venue]}
-              </td>
-              <td className="r num">{fmtSize(l.sent)}</td>
-              <td className="r num">{fmtSize(l.filled)}</td>
-              <td className="r num">{l.filled ? fmtPrice(l.cost / l.filled, 1) : '—'}</td>
-              <td className="r num">{fmtUsd(l.fees)}</td>
-            </tr>
-          ))}
+          {labelCells(
+            ['Leg', 'Sent', 'Filled', 'Avg entry', 'Fees'],
+            legs.map((l) => (
+              <tr key={l.side}>
+                <td className={l.side === 'buy' ? 'up' : 'down'}>
+                  {l.side === 'buy' ? 'Long' : 'Short'} · {VENUE_NAMES[l.venue]}
+                </td>
+                <td className="r num">{fmtSize(l.sent)}</td>
+                <td className="r num">{fmtSize(l.filled)}</td>
+                <td className="r num">{l.filled ? fmtPrice(l.cost / l.filled, 1) : '—'}</td>
+                <td className="r num">{fmtUsd(l.fees)}</td>
+              </tr>
+            )),
+          )}
         </tbody>
       </table>
       <div className="stats-strip">

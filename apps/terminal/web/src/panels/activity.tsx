@@ -1,5 +1,5 @@
 // Bottom panel of the terminal: positions, open orders, fills, routing decisions and running plans.
-import { useState, type ReactNode } from 'react';
+import { Children, cloneElement, isValidElement, useState, type ReactElement, type ReactNode } from 'react';
 import { api, fmtBps, fmtPrice, fmtSize, fmtTime, fmtUsd, usePoll, VENUE_NAMES, VENUES, type FillRow, type OrderRecord, type RouteRow, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Market, Tabs } from '../ui.tsx';
@@ -161,7 +161,7 @@ export function ActivityPanel({ className }: { className: string }) {
           <Table head={['#', 'Kind', 'Market', 'Status', 'Progress', 'PnL', '']} right={[4, 5, 6]} empty={running.length ? null : 'Nothing running on the Agentic page.'}>
             {running.map((p) => (
               <tr key={p.id}>
-                <td className="num dim">{p.id}</td>
+                <td className="num dim">#{p.id}</td>
                 <td>{p.kind === 'twap' ? `TWAP ${p.input.side}` : p.kind === 'agent' ? `Agent · ${p.input.bias} bias` : `Pair · long ${VENUE_NAMES[p.input.longVenue as Venue]}`}</td>
                 <td>{p.sym}-PERP</td>
                 <td>{p.status}</td>
@@ -219,6 +219,14 @@ export function RoutesTable({ routes }: { routes: RouteRow[] }) {
   );
 }
 
+/** Each cell carries its column's name as data-label: on phones a row becomes a card with the name over every value. */
+export const labelCells = (head: string[], rows: ReactNode) =>
+  Children.map(rows, (tr) =>
+    isValidElement<{ children?: ReactNode }>(tr)
+      ? cloneElement(tr, undefined, Children.map(tr.props.children, (td, i) => (isValidElement(td) ? cloneElement(td as ReactElement<{ 'data-label'?: string }>, { 'data-label': head[i] ?? '' }) : td)))
+      : tr,
+  );
+
 export function Table({ head, right, empty, children }: { head: string[]; right: number[]; empty: string | null; children: ReactNode }) {
   return (
     <table className="tbl">
@@ -239,7 +247,7 @@ export function Table({ head, right, empty, children }: { head: string[]; right:
             </td>
           </tr>
         ) : (
-          children
+          labelCells(head, children)
         )}
       </tbody>
     </table>

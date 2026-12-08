@@ -50,7 +50,7 @@ export function ActivityPage() {
                     {o.price ? ` @ ${fmtPrice(o.price)}` : ''}
                     {o.reduce_only ? ' · reduce' : ''}
                   </td>
-                  <td>
+                  <td className="wide">
                     <Badge tone={o.status === 'rejected' ? 'bad' : o.status === 'filled' ? 'ok' : o.status === 'resting' ? 'cyan' : undefined}>{o.status}</Badge>
                     {o.error && <span className="muted"> {o.error}</span>}
                   </td>
