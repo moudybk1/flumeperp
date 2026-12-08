@@ -31,6 +31,10 @@ create table if not exists paper_accounts (user_id integer not null, venue text 
 create table if not exists events (id integer primary key, user_id integer, kind text not null, detail text not null, at integer not null);
 create index if not exists events_user on events(user_id, id desc);
 `);
+// venue_days.transfers: deposits minus withdrawals since started_at (the day's first equity), so moving money is not a result.
+if (!(db.prepare('pragma table_info(venue_days)').all() as { name: string }[]).some((c) => c.name === 'transfers')) {
+  db.exec('alter table venue_days add column transfers real not null default 0; alter table venue_days add column started_at integer;');
+}
 
 type Row = Record<string, any>;
 const cache = new Map<string, ReturnType<DatabaseSync['prepare']>>();

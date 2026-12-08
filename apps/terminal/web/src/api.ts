@@ -22,11 +22,16 @@ export type Side = 'buy' | 'sell';
 
 export class ApiError extends Error {
   field?: string;
-  constructor(message: string, field?: string) {
+  status?: number;
+  constructor(message: string, field?: string, status?: number) {
     super(message);
     this.field = field;
+    this.status = status;
   }
 }
+
+/** Called when a call that needs a session answers "Sign in first": the cookie stopped working (a server restart, a sign-out). */
+export const sessionLost: { listener: (() => void) | null } = { listener: null };
 
 export async function api<T>(path: string, body?: unknown, method?: string): Promise<T> {
   const res = await fetch(
@@ -34,7 +39,10 @@ export async function api<T>(path: string, body?: unknown, method?: string): Pro
     body === undefined && !method ? {} : { method: method ?? 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) },
   );
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(data?.message ?? `The server answered ${res.status}. Try again.`, data?.field);
+  if (!res.ok) {
+    if (data?.error === 'unauthorized' && path !== '/me') sessionLost.listener?.(); // /me is how the app asks
+    throw new ApiError(data?.message ?? `The server answered ${res.status}. Try again.`, data?.field, res.status);
+  }
   return data as T;
 }
 

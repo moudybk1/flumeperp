@@ -62,4 +62,6 @@ export interface VenueClient {
   flatten(slippageBps: number): Promise<void>;
   /** Deliver each new fill once. */
   onFill(cb: (f: VenueFill) => void): void;
+  /** USD moved into the account since `sinceMs` (deposits positive, withdrawals negative), from the venue's own records. */
+  transfers?(sinceMs: number): Promise<number>;
 }

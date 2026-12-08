@@ -133,7 +133,7 @@ export const live = {
     const p = builderPending.get(s.user.id);
     if (!p || Date.now() - p.timestamp > 55_000) throw new LiveError(400, 'expired', 'That approval expired. Try again.');
     builderPending.delete(s.user.id);
-    if (typeof signature !== 'string') throw new LiveError(400, 'bad_signature', 'The signature is not readable.');
+    if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,88}$/.test(signature)) throw new LiveError(400, 'bad_signature', 'The signature is not readable.');
     const sig = b58decode(signature);
     if (!verifyEd25519(new TextEncoder().encode(p.message), sig, b58decode(s.user.wallet))) throw new LiveError(401, 'bad_signature', 'The signature does not match the wallet.');
     try {

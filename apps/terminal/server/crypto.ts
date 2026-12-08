@@ -25,6 +25,9 @@ export function b58encode(bytes: Uint8Array): string {
 }
 
 export function b58decode(text: string): Uint8Array {
+  // Decoding is quadratic in the length: refuse anything longer than 64 bytes' worth (88 characters, a signature or
+  // a secret key) before the work, so a long string from a request cannot stall the server.
+  if (text.length > 88) throw new Error('not base58');
   let zeros = 0;
   while (zeros < text.length && text[zeros] === '1') zeros++;
   const bytes: number[] = [];

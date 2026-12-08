@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { route, sweep, type VenueBook } from '../server/engine/router.ts';
 import { applyFill, newPaperVenue } from '../server/venues/paper.ts';
+import { spawnSync } from 'node:child_process';
 
 const book = (venue: VenueBook['venue'], bid: number, asks: [number, number][], takerFeeBps: number, tradable = true): VenueBook => ({
   venue,
@@ -251,4 +252,77 @@ test('smart money: a Nansen perp-screener row, its lean, and the rule read that 
   const t = { d1: 'bullish', h4: 'bullish', h1: 'bullish' } as const;
   assert.match(ruleRead('SOL', t, 'bullish', sm), /lines up on all three\. Smart money leans long, with 75% of its open notional long\.$/);
   assert.doesNotMatch(ruleRead('SOL', t, 'bullish'), /Smart money/);
+});
+
+test("a dead feed's last mid does not set the price limit (QA #1)", () => {
+  // Pacifica's feed died with SOL at 150; Phoenix is live at 140. Closing a long on Phoenix must still fill there.
+  const books = [book('pacifica', 149.9, [[150.1, 5]], 4, false), book('phoenix', 139.9, [[140.1, 5]], 3.5)];
+  const r = route('SOL', 'sell', 1, books, 150);
+  assert.equal(r.chosen, 'phoenix');
+  close(r.limit!, 140 * (1 - 0.015));
+});
+
+test('base58 refuses an over-long string before decoding it (QA #9)', () => {
+  const longest = b58encode(new Uint8Array(64).fill(255)); // a signature or secret key: 88 characters at most
+  assert.equal(longest.length, 88);
+  assert.equal(b58decode(longest).length, 64);
+  const t = performance.now();
+  assert.throws(() => b58decode('z'.repeat(60_000)), /not base58/);
+  assert.ok(performance.now() - t < 50, 'refused without decoding');
+});
+
+test('a non-numeric operator cap stops the server at startup (QA #8)', () => {
+  const config = new URL('../server/config.ts', import.meta.url).href;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(config)})`], {
+    env: { ...process.env, FLUME_MODE: 'paper', CAP_ORDER_USD: '1,000' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /CAP_ORDER_USD must be a plain number, got "1,000"/);
+});
+
+test("the venues' deposit and withdrawal records: sign from the type, only since the day's first reading (QA #5)", async () => {
+  const { pacificaLive } = await import('../server/venues/pacifica-live.ts');
+  const { phoenixLive } = await import('../server/venues/phoenix-live.ts');
+  const since = Date.parse('2026-12-08T09:00:00Z');
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19) + 'Z';
+  const pages: Record<string, unknown> = {
+    // Pacifica, newest first. The deposit_release only moves the deposit above; the old deposit is before `since`.
+    [`balance/history?account=W&start_time=${since}&limit=100`]: {
+      success: true,
+      data: [
+        { event_type: 'withdraw', amount: '300', created_at: since + 5_000 },
+        { event_type: 'deposit_release', amount: '100', created_at: since + 3_100 },
+        { event_type: 'deposit', amount: '100', created_at: since + 3_000 },
+      ],
+      has_more: true,
+      next_cursor: 'c2',
+    },
+    'cursor=c2': { success: true, data: [{ event_type: 'subaccount_transfer', amount: '-50', created_at: since + 1_000 }, { event_type: 'deposit', amount: '999', created_at: since - 1_000 }], has_more: true, next_cursor: 'c3' },
+    // Phoenix, newest first; a transfer has no USD value, only base units.
+    'collateral-history-v2?pdaIndex=0&limit=100': {
+      data: [
+        { category: 'withdrawal', valueUsd: '-200', timestamp: iso(since + 5_000), traderSubaccountIndex: 0 },
+        { category: 'transfer', symbol: 'USDC', amount: 50_000_000, valueUsd: null, timestamp: iso(since + 2_000), traderSubaccountIndex: 0 },
+        { category: 'deposit', valueUsd: '75', timestamp: iso(since - 10_000), traderSubaccountIndex: 0 },
+      ],
+      hasMore: false,
+    },
+  };
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    const key = Object.keys(pages).find((k) => String(url).endsWith(k));
+    return new Response(JSON.stringify(key ? pages[key] : { error: 'not mocked' }), { status: key ? 200 : 404 });
+  }) as typeof fetch;
+  try {
+    const pac = pacificaLive({ network: 'mainnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32)), builderCode: null });
+    assert.equal(await pac.transfers!(since), -300 + 100 - 50);
+    assert.equal(asked.length, 2, 'stops at the first page older than since');
+    const phx = phoenixLive({ wallet: 'W', delegateSecret: new Uint8Array(64), feePayerSecret: null, mid: () => null, markets: [] });
+    assert.equal(await phx.transfers!(since), -200 + 50);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

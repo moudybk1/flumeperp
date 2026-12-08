@@ -276,6 +276,27 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
     onFill(cb) {
       listeners.push(cb);
     },
+    // Collateral history of subaccount 0 (the one Flume trades), newest first: deposits, withdrawals, and transfers
+    // between subaccounts, which move its equity too. The sign of a deposit or withdrawal comes from its category;
+    // a transfer carries none in USD, only its signed USDC amount in base units (6 decimals).
+    async transfers(sinceMs) {
+      let usd = 0;
+      let cursor = '';
+      for (let page = 0; page < 5; page++) { // ponytail: 500 collateral events at most; page further if an account moves money that often
+        const r = await getJson(`${API}/trader/${o.wallet}/collateral-history-v2?pdaIndex=0&limit=100${cursor ? `&nextCursor=${encodeURIComponent(cursor)}` : ''}`);
+        const rows: any[] = Array.isArray(r?.data) ? r.data : [];
+        for (const x of rows) {
+          if (Date.parse(x.timestamp) < sinceMs || (x.traderSubaccountIndex ?? 0) !== 0) continue;
+          if (x.category === 'deposit') usd += Math.abs(num(x.valueUsd));
+          else if (x.category === 'withdrawal') usd -= Math.abs(num(x.valueUsd));
+          else if (x.category === 'transfer' && x.symbol === 'USDC') usd += num(x.amount) / 1e6;
+        }
+        if (!r?.hasMore || !r.nextCursor || Date.parse(rows[rows.length - 1]?.timestamp) < sinceMs) break;
+        cursor = String(r.nextCursor);
+      }
+      if (!Number.isFinite(usd)) throw new VenueError('unavailable', 'Phoenix collateral history is not readable.');
+      return usd;
+    },
   };
   return client;
 }

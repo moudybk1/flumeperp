@@ -87,7 +87,9 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
 
   const state = (): AccountState => {
     const v = valuation(acct, (s) => mid(feed, s), marginX());
-    return { equityUsd: v.equity, availableUsd: v.available, positions: acct.positions.map((p) => ({ ...p })), orders: orders.map(({ feeBps: _, ...o }) => o), at: Date.now() };
+    // Resting orders hold margin until they fill or are cancelled, as on the venues.
+    const held = orders.filter((o) => !o.reduceOnly).reduce((n, o) => n + (o.size * o.price) / (acct.leverage?.[o.sym] ?? marginX()), 0);
+    return { equityUsd: v.equity, availableUsd: v.available - held, positions: acct.positions.map((p) => ({ ...p })), orders: orders.map(({ feeBps: _, ...o }) => o), at: Date.now() };
   };
 
   const client: VenueClient = {

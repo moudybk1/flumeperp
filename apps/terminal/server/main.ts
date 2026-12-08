@@ -308,17 +308,21 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     streams.add(res);
     send(res, 'markets', markets());
+    // Before the await: a client that leaves while its session opens must not leave a stream or a subscriber behind.
     let off = () => {};
+    let gone = false;
+    res.on('close', () => {
+      gone = true;
+      streams.delete(res);
+      off();
+    });
     if (id) {
       const { s, p } = await sessionFor(id);
+      if (gone) return;
       off = s.subscribe((e, d) => send(res, e, d));
       send(res, 'account', s.account());
       send(res, 'plans', p.list());
     }
-    req.on('close', () => {
-      streams.delete(res);
-      off();
-    });
     return;
   }
 

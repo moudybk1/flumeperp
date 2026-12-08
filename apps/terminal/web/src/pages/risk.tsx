@@ -94,7 +94,7 @@ export function RiskPage() {
             <i style={{ width: `${pct}%` }} className={pct >= 70 ? 'hot' : ''} />
             <b style={{ left: '70%' }} title="Warning at 70%" />
           </div>
-          <p className="card-foot">A warning at 70% of your daily loss limit, Kill at 100%. Deposits and withdrawals on a venue move this figure: a withdrawal counts as loss.</p>
+          <p className="card-foot">A warning at 70% of your daily loss limit, Kill at 100%. Deposits and withdrawals move the start, not the loss: Flume reads them from each venue's records, within 5 minutes and again before a Kill.</p>
           <div className="kill-box">
             <div>
               <b>Kill</b>
