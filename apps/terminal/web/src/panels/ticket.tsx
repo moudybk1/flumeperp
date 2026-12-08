@@ -347,6 +347,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
                 type="button"
                 className="link-btn"
                 onClick={() =>
+                  confirm(`Reset paper balances? Your paper positions and orders are dropped and each venue goes back to ${fmtUsd(config.paperBalanceUsd)}.`) &&
                   api('/paper/reset', {}).then(
                     () => (toast(`Paper balances reset to ${fmtUsd(config.paperBalanceUsd)} on each venue.`), refresh()),
                     (e: Error) => toast(e.message, 'bad'),
