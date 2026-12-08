@@ -112,9 +112,10 @@ function AgentStrategy({ running, active, onPick }: CardProps) {
   const [pick, setPick] = useState<string | null>(null);
   const sel = pick ?? syms[0] ?? 'SOL';
   const read = usePoll<Insight>(`/agent/read?sym=${sel}`, 60_000);
+  const ai = read?.source === 'model'; // the model is optional: without it, rules read the market and size the scalps
   return (
     <article className={`strat strat-agent${active ? ' is-active' : ''}`} aria-labelledby="agent-title" onClick={onPick} onFocus={onPick}>
-      <StrategyHead id="agent" title="Agentic Trade" text="Your long or short bias, scalped by code on a short chart. The AI reads the market before you start and sizes every scalp while it runs." running={running} />
+      <StrategyHead id="agent" title="Agentic Trade" text={`Your long or short bias, scalped by code on a short chart. ${ai ? 'The AI reads the market before you start and sizes' : 'Rules read the market before you start and size'} every scalp while it runs.`} running={running} />
       <table className="strat-table">
         <thead>
           <tr>
@@ -130,7 +131,7 @@ function AgentStrategy({ running, active, onPick }: CardProps) {
           ))}
         </tbody>
       </table>
-      <section className="strat-read" aria-live="polite" aria-label={`AI read for ${sel}`}>
+      <section className="strat-read" aria-live="polite" aria-label={`Market read for ${sel}`}>
         <div>
           <Market sym={sel} />
           <span className="muted">{read ? (read.source === 'model' ? 'AI read' : 'Rule read') : 'Reading…'}</span>
@@ -142,7 +143,7 @@ function AgentStrategy({ running, active, onPick }: CardProps) {
         <li>Trades only with D1 and H4</li>
         <li>Enters a 2-range pullback</li>
         <li>Target and stop 3 ranges out</li>
-        <li>AI resizes every 15 min</li>
+        <li>{ai ? 'AI resizes' : 'Rules resize'} every 15 min</li>
       </ol>
       <StrategyFoot primary={active} to="/agentic?new=agent" cta="Set up an agent" />
     </article>
@@ -153,7 +154,7 @@ function AgentRow({ sym, selected, onSelect }: { sym: string; selected: boolean;
   const r = usePoll<Insight>(`/agent/read?sym=${sym}`, 60_000);
   const pickCell = (
     <td>
-      <button type="button" className="row-pick" aria-pressed={selected} title={`Show the AI read for ${sym}`} onClick={onSelect}>
+      <button type="button" className="row-pick" aria-pressed={selected} title={`Show the market read for ${sym}`} onClick={onSelect}>
         <Market sym={sym} />
       </button>
     </td>
@@ -264,7 +265,8 @@ function TwapStrategy({ running, active, onPick }: CardProps) {
         <tbody>
           {rows.map(({ sym, costs }) => {
             const known = costs.filter((c) => c.bps !== null);
-            const cheapest = known.length === 2 ? known.reduce((a, b) => (b.bps! < a.bps! ? b : a)).venue : null;
+            // No winner on a tie, as the cells show it (4.1 vs 4.1).
+            const cheapest = known.length === 2 && known[0]!.bps!.toFixed(1) !== known[1]!.bps!.toFixed(1) ? known.reduce((a, b) => (b.bps! < a.bps! ? b : a)).venue : null;
             return (
               <tr key={sym}>
                 <td>
@@ -296,10 +298,15 @@ function TwapStrategy({ running, active, onPick }: CardProps) {
 
 function PlanCard({ p }: { p: PlanView }) {
   const { toast } = useApp();
-  const cancel = (done: string) => () => api(`/plans/${p.id}/cancel`, {}).then(() => toast(done), (e: Error) => toast(e.message, 'bad'));
-  if (p.kind === 'agent') return <AgentCard p={p} onStop={cancel(`Stopping agent #${p.id}.`)} />;
-  if (p.kind === 'pair') return <PairCard p={p} onClose={cancel(`Closing pair #${p.id}: both legs.`)} />;
-  return <TwapCard p={p} onCancel={cancel('TWAP cancelled.')} />;
+  // Busy from the click until the plan's own state takes the button away; a refusal frees it again.
+  const [busy, setBusy] = useState(false);
+  const cancel = (done: string) => () => {
+    setBusy(true);
+    api(`/plans/${p.id}/cancel`, {}).then(() => toast(done), (e: Error) => (toast(e.message, 'bad'), setBusy(false)));
+  };
+  if (p.kind === 'agent') return <AgentCard p={p} busy={busy} onStop={cancel(`Stopping agent #${p.id}.`)} />;
+  if (p.kind === 'pair') return <PairCard p={p} busy={busy} onClose={cancel(`Closing pair #${p.id}: both legs.`)} />;
+  return <TwapCard p={p} busy={busy} onCancel={cancel('TWAP cancelled.')} />;
 }
 
 const OUTCOME: Record<string, [string, 'ok' | 'warn' | 'bad' | undefined]> = {
@@ -314,7 +321,7 @@ const OUTCOME: Record<string, [string, 'ok' | 'warn' | 'bad' | undefined]> = {
 const ARROW = { bullish: '↑', bearish: '↓', neutral: '→' } as const;
 const TREND_TONE = { bullish: 'up', bearish: 'down', neutral: 'muted' } as const;
 
-function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
+function AgentCard({ p, busy, onStop }: { p: PlanView; busy: boolean; onStop: () => void }) {
   const st = p.state;
   const done = p.status === 'done';
   const sc = st.scalp;
@@ -329,7 +336,7 @@ function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
           {p.input.leverage ? ` · ${p.input.leverage}x` : ''}
         </b>
         <Badge tone={badge[1]}>{badge[0]}</Badge>
-        <span className="muted">{fmtDateTime(p.createdAt)}</span>
+        <span className="muted">{fmtDateTime(p.createdAt)} UTC</span>
       </header>
       {!done && <p className="agent-now">{st.note}</p>}
       <div className="stats-strip">
@@ -367,19 +374,19 @@ function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
       )}
       {st.governor && (
         <p className="agent-gov">
-          <b>{st.governor.source === 'model' ? 'AI governor' : 'Rules'}</b> <time className="num">{fmtTime(st.governor.at)}</time> {st.governor.reason}
+          <b>{st.governor.source === 'model' ? 'AI governor' : 'Rules'}</b> <time className="num">{fmtTime(st.governor.at)} UTC</time> {st.governor.reason}
         </p>
       )}
       <ol className="agent-log" aria-label="Decisions">
         {[...st.log].reverse().map((l: { at: number; text: string }, i: number) => (
           <li key={i}>
-            <time className="num">{fmtTime(l.at)}</time>
+            <time className="num">{fmtTime(l.at)} UTC</time>
             <span>{l.text}</span>
           </li>
         ))}
       </ol>
       {!done && st.ending !== 'stopped' && (
-        <button type="button" className="mini-btn" onClick={onStop}>
+        <button type="button" className="mini-btn" disabled={busy} onClick={onStop}>
           {st.phase === 'waiting' ? 'Stop agent' : 'Stop and close'}
         </button>
       )}

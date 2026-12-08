@@ -1,5 +1,6 @@
 // Plans (Blueprint §11.5–11.6): TWAP, delta-neutral pairs and agents. Each plan is a row in `plans` whose
 // state is rewritten on every change, so a restart resumes it from the last saved state.
+import { config } from '../config.ts';
 import { alert, all, event, get, run } from '../db.ts';
 import { midOf } from './markets.ts';
 import { RiskError } from './risk.ts';
@@ -12,7 +13,7 @@ import type { MarketFeed } from '../venues/feed.ts';
 export type TwapInput = { sym: string; side: Side; notionalUsd: number; slices: number; durationMin: number; venue: Venue | 'auto'; slippageBps?: number; leverage?: number };
 export type TwapState = { slicesDone: number; sentUsd: number; filled: number; cost: number; errors: string[]; everyMs: number; nextAt: number; failures: number };
 export type PairInput = { sym: string; longVenue: Venue; shortVenue: Venue; notionalUsd: number; slices: number; intervalSec: number; stopLossUsd: number; takeProfitUsd: number; leverage?: number };
-type Leg = { venue: Venue; side: Side; sent: number; filled: number; closed: number; cost: number; fees: number; failures: number };
+type Leg = { venue: Venue; side: Side; sent: number; filled: number; closed: number; cost: number; closedCost: number; fees: number; failures: number };
 export type PairState = {
   phase: 'opening' | 'open' | 'closing';
   slicesDone: number;
@@ -21,6 +22,8 @@ export type PairState = {
   legs: { long: Leg; short: Leg };
   pnlUsd: number;
   fundingHourlyUsd: number;
+  fundingUsd?: number; // live: funding booked so far, from the hourly rates
+  fundedAt?: number;
   errors: string[];
   nextAt: number;
   sentAt: number | null;
@@ -79,6 +82,20 @@ const push = <T,>(list: T[], x: T) => [...list, x].slice(-10);
 /** Pacifica's minimum order, the larger of the two venues': a slice under it is refused there. */
 export const MIN_SLICE_USD = 10;
 const sliceTooSmall = (usd: number) => new RiskError(`Each slice would be $${usd.toFixed(2)}, under the venues' $${MIN_SLICE_USD} minimum order. Use fewer slices or a bigger size.`, 'slices');
+/** USD floored to a whole number of `lot` base units at `price`, as the venues floor an order's size. */
+const onLot = (usd: number, price: number, lot: number) => (lot > 0 && price > 0 ? Math.floor(usd / price / lot + 1e-9) * lot * price : usd);
+
+/**
+ * One scalp's size: the governor's share of the size, capped so its stop loses at most what is left of the session's
+ * loss limit, floored to the lot. `short` says what put it under the minimum order: the loss limit left ends the
+ * session; the governor's cut (it may only shrink the size or pause) only skips the entry.
+ */
+export function scalpSize(o: { sizeUsd: number; sizeMult: number; lossLeftUsd: number; riskPerUnit: number; price: number; lot: number }) {
+  const byLoss = onLot((o.lossLeftUsd / o.riskPerUnit) * o.price, o.price, o.lot);
+  const notional = Math.min(onLot(o.sizeUsd * o.sizeMult, o.price, o.lot), byLoss);
+  const short = notional >= MIN_SLICE_USD ? null : byLoss < MIN_SLICE_USD ? ('loss' as const) : ('size' as const);
+  return { notional, short };
+}
 
 /** Plans for one session: start, cancel, run every second, follow the session's fills. */
 export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
@@ -117,6 +134,8 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
   const settled = (st: { closeSentAt: number | null }, now: number) => st.closeSentAt !== null && now - st.closeSentAt >= 8_000;
   const stuck = (id: number, what: string) => alert(uid, 'close_stuck', `${what} has not closed after four tries. Flume keeps trying every 30 s; check the venues.`, { id });
   const running = () => all<PlanRow>("select * from plans where user_id = ? and status != 'done'", uid);
+  /** An order of this plan whose outcome is not in yet: on its way, unknown, or taken without a fill so far. Two minutes bound a Phoenix transaction. */
+  const inDoubt = (id: number) => !!get("select 1 from orders where user_id = ? and plan_id = ? and status in ('sending', 'sent', 'unknown') and created_at > ?", uid, id, Date.now() - 120_000);
 
   // A plan's fills are read back from the journal (orders.plan_id), so nothing is lost when a fill
   // lands while its order is still being placed, and a restart counts them again.
@@ -134,6 +153,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       leg.filled = open?.size ?? 0;
       leg.cost = open?.cost ?? 0;
       leg.closed = shut?.size ?? 0;
+      leg.closedCost = shut?.cost ?? 0;
       leg.fees = rows.reduce((n, x) => n + x.fee, 0);
     }
   }
@@ -175,10 +195,16 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
     const openS = short.filled - short.closed;
     const avgL = long.filled ? long.cost / long.filled : 0;
     const avgS = short.filled ? short.cost / short.filled : 0;
-    const p = (ml !== null ? (ml - avgL) * openL : 0) + (ms !== null ? (avgS - ms) * openS : 0) - long.fees - short.fees;
+    // Cash flow, so what was closed counts too: each leg's sells less its buys, the open size at mid, less fees.
+    const p = (long.closedCost ?? 0) - long.cost + openL * (ml ?? avgL) + short.cost - (short.closedCost ?? 0) - openS * (ms ?? avgS) - long.fees - short.fees;
     const rate = (v: Venue) => feed(v).ticker(input.sym)?.fundingHourly ?? 0;
     const matched = Math.min(openL, openS) * ((ml ?? 0) + (ms ?? 0)) / 2;
-    return { pnl: p, funding: matched * (rate(short.venue) - rate(long.venue)) };
+    // Live venues charge funding every hour and Flume reads only the rates: the last hourly figure is booked as time
+    // passes, so the stop loss sees what funding cost. Paper accounts charge none.
+    const now = Date.now();
+    if (config.mode === 'live') st.fundingUsd = (st.fundingUsd ?? 0) + (st.fundingHourlyUsd * (now - (st.fundedAt ?? now))) / 3_600_000;
+    st.fundedAt = now;
+    return { pnl: p + (st.fundingUsd ?? 0), funding: matched * (rate(short.venue) - rate(long.venue)) };
   }
 
   async function sendLeg(r: PlanRow, st: PairState, key: 'long' | 'short', size: number, reduceOnly: boolean, slippageBps?: number) {
@@ -189,6 +215,8 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       const o = await s.order({ sym: input.sym, side, size, venue: leg.venue, reduceOnly, slippageBps, leverage: input.leverage }, 'pair', r.id);
       if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
       if (!reduceOnly) leg.sent += size;
+      // No answer in time: counted as sent, since sending it again could fill it twice, and as a failure.
+      if (o.status === 'unknown') throw new Error(`no answer in time, so Flume does not send it again (${o.error})`);
     } catch (e) {
       if (!reduceOnly) leg.failures++;
       st.errors = push(st.errors, `${NAMES[leg.venue]}: ${errText(e)}`);
@@ -259,6 +287,17 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
         alert(uid, 'leg_lost', `Pair ${r.id} (${input.sym}): the ${NAMES[lost.venue]} leg is gone from the venue. Closing the other leg.`, { id: r.id });
       } else if (p <= -input.stopLossUsd) startClose(st, 'stop_loss');
       else if (input.takeProfitUsd > 0 && p >= input.takeProfitUsd) startClose(st, 'take_profit');
+      else if (Math.abs(open(long) + open(short)) * st.refPrice >= MIN_SLICE_USD && !inDoubt(r.id)) {
+        // One leg filled less than the other (an order the venue took but never filled): top it up; after three
+        // failures close the pair. Not while an order's outcome is in doubt: its fill may still land.
+        const key = open(long) + open(short) > 0 ? 'short' : 'long';
+        await sendLeg(r, st, key, Math.abs(open(long) + open(short)), false);
+        recountPair(r.id, st);
+        if (st.legs[key].failures >= 3) {
+          startClose(st, 'leg_failed');
+          alert(uid, 'leg_failed', `Pair ${r.id} (${input.sym}): the ${NAMES[st.legs[key].venue]} leg did not fill to match the other. Closing both legs.`, { id: r.id });
+        }
+      }
       st.nextAt = now + 5_000;
       return save(r.id, st, (st.phase as PairState['phase']) === 'closing' ? 'closing' : undefined);
     }
@@ -460,11 +499,15 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       return save(r.id, st, status());
     }
     // One scalp may lose at most what is left of the session's loss limit.
-    const left = input.lossLimitUsd + Math.min(0, pnl);
-    const notional = Math.min(input.sizeUsd * st.sizeMult, (left / (Math.abs(m - ex.sl) + fees)) * m);
-    if (notional < 10) {
+    const lot = Math.max(0, ...(input.venue === 'auto' ? VENUES : [input.venue]).map((v) => feed(v).lot(input.sym) ?? 0));
+    const { notional, short } = scalpSize({ sizeUsd: input.sizeUsd, sizeMult: st.sizeMult, lossLeftUsd: input.lossLimitUsd + Math.min(0, pnl), riskPerUnit: Math.abs(m - ex.sl) + fees, price: m, lot });
+    if (short === 'loss') {
       say('The loss limit left is too small for another scalp.');
       return save(r.id, st, 'done', 'stop_loss');
+    }
+    if (short === 'size') {
+      say(`${sig.why}, but skipped: ${st.sizeMult.toFixed(2)}× of $${input.sizeUsd.toFixed(2)} is $${notional.toFixed(2)} on the venue's lot, under the $${MIN_SLICE_USD} minimum order. Waiting for the next signal.`);
+      return save(r.id, st, status());
     }
     const side: Side = input.bias === 'long' ? 'buy' : 'sell';
     try {
@@ -556,7 +599,10 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
 
     startTwap(input: TwapInput) {
       if (s.settings().killed) throw new RiskError('Trading is stopped (Kill). Resume it on the Risk page first.');
-      if (input.notionalUsd / input.slices < MIN_SLICE_USD) throw sliceTooSmall(input.notionalUsd / input.slices);
+      // The venues floor each slice to their lot: the minimum counts after that (the coarser lot when routed).
+      const lot = Math.max(0, ...(input.venue === 'auto' ? VENUES : [input.venue]).map((v) => feed(v).lot(input.sym) ?? 0));
+      const slice = onLot(input.notionalUsd / input.slices, refMid(input.sym) ?? 0, lot);
+      if (slice < MIN_SLICE_USD) throw sliceTooSmall(slice);
       const everyMs = input.slices > 1 ? (input.durationMin * 60_000) / (input.slices - 1) : 0;
       const state: TwapState = { slicesDone: 0, sentUsd: 0, filled: 0, cost: 0, errors: [], everyMs, nextAt: Date.now(), failures: 0 };
       return insert('twap', input.sym, input, state);
@@ -574,7 +620,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       if (!(lot > 0)) throw new RiskError("Waiting for the venues' market data…");
       const slice = Math.floor(input.notionalUsd / ref / input.slices / lot + 1e-9) * lot;
       if (slice * ref < MIN_SLICE_USD) throw sliceTooSmall(slice * ref);
-      const leg = (venue: Venue, side: Side): Leg => ({ venue, side, sent: 0, filled: 0, closed: 0, cost: 0, fees: 0, failures: 0 });
+      const leg = (venue: Venue, side: Side): Leg => ({ venue, side, sent: 0, filled: 0, closed: 0, cost: 0, closedCost: 0, fees: 0, failures: 0 });
       const state: PairState = {
         phase: 'opening',
         slicesDone: 0,

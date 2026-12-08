@@ -17,13 +17,21 @@ const TF: Record<string, Interval> = {
 };
 const SERVED = ['1', '5', '15', '60', '240', '1D'];
 
-function venueProvider(vela: VelaCore, venue: Venue, syms: string[]): DataProvider {
+/** `down`: the venue's candles failed (a message) or came back (null). Vela keeps polling after a failure. */
+function venueProvider(vela: VelaCore, venue: Venue, syms: string[], down: (message: string | null) => void): DataProvider {
   const describe = (ticker: string) => `${ticker} perpetual · ${VENUE_NAMES[venue]}`;
   return {
     async getBars(ticker, timeframe, range) {
       const interval = TF[timeframe];
       if (!interval) throw new vela.DataUnavailableError({ reason: 'timeframe', symbol: ticker, timeframe, finest: '1', default: '15' });
-      const k = await api<Candle[]>(`/candles?sym=${encodeURIComponent(ticker)}&venue=${venue}&interval=${interval}`);
+      let k: Candle[];
+      try {
+        k = await api<Candle[]>(`/candles?sym=${encodeURIComponent(ticker)}&venue=${venue}&interval=${interval}`);
+      } catch (e) {
+        down((e as Error).message);
+        throw e;
+      }
+      down(null);
       // ponytail: the venues' last ~300 candles only; scrolling further back ends the history.
       const bars: OHLCV[] = k.map((b) => ({ time: b.time * 1000, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
       return range.to ? bars.filter((b) => b.time <= range.to!) : bars;
@@ -73,6 +81,7 @@ export function ChartPanel({
   const want = useRef(`${venue}:${sym}`);
   want.current = `${venue}:${sym}`;
   const [error, setError] = useState<string | null>(null);
+  const [down, setDown] = useState<string | null>(null);
 
   useEffect(() => {
     let w: VelaWorkspace | undefined;
@@ -86,7 +95,7 @@ export function ChartPanel({
         timeframe: '15',
         live: true,
         theme: flumeTheme(vela),
-        providers: Object.fromEntries(VENUES.map((v) => [v, () => venueProvider(vela, v, markets)])),
+        providers: Object.fromEntries(VENUES.map((v) => [v, () => venueProvider(vela, v, markets, (m) => !gone && setDown(m))])),
         timeframes: SERVED,
         topbar: { left: ['symbol', 'timeframes', 'style', 'indicators', 'undo-redo'], right: ['panels', 'screenshot', 'fullscreen'] },
         watermark: false,
@@ -119,6 +128,11 @@ export function ChartPanel({
     <section className={`panel ${className}`} data-hidden={hidden} aria-label={`${sym} chart, ${VENUE_NAMES[venue]}`}>
       <div className="vela-host" ref={host}>
         {error && <p className="empty">The chart did not load ({error}). Reload the page.</p>}
+        {down && !error && (
+          <p className="notice warn chart-down" role="status" title={down}>
+            {VENUE_NAMES[venue]} candles unavailable right now. Retrying…
+          </p>
+        )}
       </div>
     </section>
   );

@@ -6,7 +6,7 @@ import { useApp } from '../store.tsx';
 import { Card, Field } from '../ui.tsx';
 
 export function RiskPage() {
-  const { account, config, toast, setAccount } = useApp();
+  const { account, config, me, toast, setAccount } = useApp();
   const s = account?.settings;
   const [form, setForm] = useState({ maxOrderUsd: '', maxPositionUsd: '', dailyLossUsd: '', leverage: '', slippageBps: '' });
   const [error, setError] = useState<ApiError | null>(null);
@@ -22,10 +22,14 @@ export function RiskPage() {
   const killed = account?.killed;
 
   async function save() {
+    // A daily limit at or under today's loss Kills at the next check (within seconds): say so first.
+    const limit = Math.min(Number(form.dailyLossUsd), config?.caps.dailyLossUsd ?? Infinity);
+    if (day && day.lossUsd > 0 && !killed && limit <= day.lossUsd && !confirm(`Today's loss is already ${fmtUsd(day.lossUsd)}. A daily limit of ${fmtUsd(limit)} Kills trading within seconds: every order is cancelled and every position closed. Save it anyway?`)) return;
     setBusy(true);
     setError(null);
     try {
-      const saved = await api<Account['settings']>('/settings', Object.fromEntries(Object.entries(form).map(([k, v]) => [k, Number(v)])));
+      // As typed: the server checks them, so a blank field is refused instead of sent as 0.
+      const saved = await api<Account['settings']>('/settings', Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()])));
       setForm({ maxOrderUsd: String(saved.maxOrderUsd), maxPositionUsd: String(saved.maxPositionUsd), dailyLossUsd: String(saved.dailyLossUsd), leverage: String(saved.leverage), slippageBps: String(saved.slippageBps) });
       toast('Limits saved.');
     } catch (e) {
@@ -34,12 +38,16 @@ export function RiskPage() {
       setBusy(false);
     }
   }
+  const [killing, setKilling] = useState(false);
   async function kill() {
     if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
+    setKilling(true);
     try {
       await api('/kill', {});
     } catch (e) {
       toast((e as Error).message, 'bad');
+    } finally {
+      setKilling(false);
     }
   }
   async function resume() {
@@ -51,17 +59,29 @@ export function RiskPage() {
     }
   }
 
+  const head = (
+    <header className="page-head">
+      <h1>Risk</h1>
+      <p>One set of limits and one Kill for both venues. Every opening order clears the gate; closing orders are never blocked.</p>
+    </header>
+  );
+  // Live has no guests: the limits and the Kill belong to a signed-in wallet.
+  if (config?.mode === 'live' && me !== null && !me.wallet) {
+    return (
+      <div className="page">
+        {head}
+        <p className="notice">Sign in with your wallet first (top right) to see and set your limits.</p>
+      </div>
+    );
+  }
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Risk</h1>
-        <p>One set of limits and one Kill for both venues. Every opening order clears the gate; closing orders are never blocked.</p>
-      </header>
+      {head}
       {killed && (
         <Card className="card-bad" title="Trading is stopped">
           <div className="row between">
             <p>
-              Kill: <b>{killed.reason}</b> since {fmtDateTime(killed.at)}.{' '}
+              Kill: <b>{killed.reason}</b> since {fmtDateTime(killed.at)} UTC.{' '}
               {killed.pending ? <b>Positions are still open: Flume tries to close them again every 15 seconds.</b> : 'Closing orders still go out.'}
             </p>
             <button type="button" className="submit cyan narrow" onClick={resume}>
@@ -94,13 +114,13 @@ export function RiskPage() {
             <i style={{ width: `${pct}%` }} className={pct >= 70 ? 'hot' : ''} />
             <b style={{ left: '70%' }} title="Warning at 70%" />
           </div>
-          <p className="card-foot">A warning at 70% of your daily loss limit, Kill at 100%. Deposits and withdrawals on a venue move this figure: a withdrawal counts as loss.</p>
+          <p className="card-foot">A warning at 70% of your daily loss limit, Kill at 100%. Deposits and withdrawals move the start, not the loss: Flume reads them from each venue's records, within 5 minutes and again before a Kill.</p>
           <div className="kill-box">
             <div>
               <b>Kill</b>
               <span className="muted">Cancels every order and closes every position on both venues, then stops new risk until you resume.</span>
             </div>
-            <button type="button" className="flume-btn flume-btn--kill" onClick={kill} disabled={!!killed}>
+            <button type="button" className="flume-btn flume-btn--kill" onClick={kill} disabled={!!killed || killing}>
               Kill
             </button>
           </div>

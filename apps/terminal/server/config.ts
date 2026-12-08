@@ -3,14 +3,21 @@
 import { randomBytes, createHash } from 'node:crypto';
 
 const env = process.env;
-const num = (v: string | undefined, d: number) => (v === undefined || v === '' ? d : Number(v));
+/** A numeric env value, or `d` when unset. Anything else is refused at startup: a NaN cap (e.g. "1,000") turns the limits off. */
+const num = (name: string, d: number) => {
+  const v = env[name];
+  if (v === undefined || v === '') return d;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`${name} must be a plain number, got "${v}".`);
+  return n;
+};
 
 const mode = (env.FLUME_MODE ?? 'paper') === 'live' ? 'live' : 'paper';
 if (env.FLUME_MODE && !['paper', 'live'].includes(env.FLUME_MODE)) throw new Error('FLUME_MODE must be paper or live.');
 if (mode === 'live' && env.ALLOW_REAL_FUNDS !== 'yes') throw new Error('Live mode trades real funds: set ALLOW_REAL_FUNDS=yes to confirm.');
 if (mode === 'live' && (!env.FLUME_MASTER_KEY || !env.SESSION_SECRET)) throw new Error('Live mode needs FLUME_MASTER_KEY and SESSION_SECRET.');
 
-const port = num(env.PORT, 8787);
+const port = num('PORT', 8787);
 const origin = env.PUBLIC_ORIGIN ?? `http://localhost:${port}`;
 if (env.NODE_ENV === 'production' && !origin.startsWith('https://')) throw new Error('In production PUBLIC_ORIGIN must be https.');
 // SWITCH_URL: the terminal in the other mode (a paper server names the live one and back); the mode pill links there.
@@ -43,14 +50,14 @@ export const config = {
   dataDir: env.DATA_DIR ?? 'data',
   markets: (env.MARKETS ?? 'SOL,BTC,ETH').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
   pacificaNetwork: env.PACIFICA_NETWORK === 'testnet' ? ('testnet' as const) : ('mainnet' as const),
-  pacificaFees: { takerBps: num(env.PACIFICA_TAKER_FEE_BPS, 4), makerBps: num(env.PACIFICA_MAKER_FEE_BPS, 1.5) },
+  pacificaFees: { takerBps: num('PACIFICA_TAKER_FEE_BPS', 4), makerBps: num('PACIFICA_MAKER_FEE_BPS', 1.5) },
   pacificaBuilderCode: env.PACIFICA_BUILDER_CODE || null,
-  pacificaBuilderFeeBps: num(env.PACIFICA_BUILDER_FEE_BPS, 2),
+  pacificaBuilderFeeBps: num('PACIFICA_BUILDER_FEE_BPS', 2),
   rpcUrl: env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
-  priorityMicroLamports: num(env.SOLANA_PRIORITY_MICROLAMPORTS, 20_000),
+  priorityMicroLamports: num('SOLANA_PRIORITY_MICROLAMPORTS', 20_000),
   phoenixFeePayer: env.PHOENIX_FEE_PAYER_SECRET || null, // operator pays delegate fees when set
-  paperBalanceUsd: num(env.PAPER_BALANCE_USD, 1000),
-  caps: { orderUsd: num(env.CAP_ORDER_USD, 1000), positionUsd: num(env.CAP_POSITION_USD, 5000), dailyLossUsd: num(env.CAP_DAILY_LOSS_USD, 200) },
+  paperBalanceUsd: num('PAPER_BALANCE_USD', 1000),
+  caps: { orderUsd: num('CAP_ORDER_USD', 1000), positionUsd: num('CAP_POSITION_USD', 5000), dailyLossUsd: num('CAP_DAILY_LOSS_USD', 200) },
   masterKey: masterKey(env.FLUME_MASTER_KEY),
   sessionSecret: sessionKey(env.SESSION_SECRET),
   slippageBps: 50,
@@ -67,7 +74,7 @@ export const config = {
     apiKey: env.LLM_API_KEY || (env.LLM_PROVIDER === 'openai-compatible' ? '' : env.ANTHROPIC_API_KEY ?? ''),
     model: env.LLM_MODEL ?? '',
     thinkingOff: env.LLM_THINKING_OFF === 'yes', // openai-compatible only: the market read answers in seconds with reasoning off
-    dailyCap: num(env.LLM_DAILY_CAP, 500),
+    dailyCap: num('LLM_DAILY_CAP', 500),
   },
 };
 export type Config = typeof config;

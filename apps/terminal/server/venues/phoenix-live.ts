@@ -20,10 +20,20 @@ export function sdk(): Promise<Sdk> {
     });
   return sdkP;
 }
+// Every Solana RPC call gives up after 15 s: a stalled node must not hold a plan step or the Kill for minutes.
+const RPC_MS = 15_000;
+const limit = () => ({ abortSignal: AbortSignal.timeout(RPC_MS) });
+/** The same limit for SDK calls that reach the RPC on their own. */
+function timed<T>(p: Promise<T>, what: string): Promise<T> {
+  let t: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, no) => (t = setTimeout(() => no(new VenueError('unavailable', `${what}: the Solana RPC did not answer within ${RPC_MS / 1000} s.`)), RPC_MS)));
+  return Promise.race([p, late]).finally(() => clearTimeout(t));
+}
+
 export async function phoenixClient() {
   clientP ??= sdk().then(async ({ rise }) => {
     const c = rise.createPhoenixClient({ rpcUrl: config.rpcUrl, ws: false });
-    await c.exchange.ready();
+    await timed(c.exchange.ready(), 'Phoenix markets');
     return c;
   });
   clientP.catch(() => (clientP = null));
@@ -39,7 +49,7 @@ const LAMPORTS = 1_000_000_000;
 
 export async function solBalance(addr: string) {
   const { kit } = await sdk();
-  const { value } = await (await rpc()).getBalance(kit.address(addr)).send();
+  const { value } = await (await rpc()).getBalance(kit.address(addr)).send(limit());
   return Number(value) / LAMPORTS;
 }
 
@@ -60,10 +70,11 @@ export async function transferIx(from: string, to: string, lamports: bigint) {
   };
 }
 
+const CU_LIMIT = 400_000;
 /** A legacy transaction: compute budget (400,000 units, configured unit price) then the instructions. */
 export async function compileLegacy(feePayer: string, ixs: unknown[]) {
   const { rise, kit } = await sdk();
-  const { value: bh } = await (await rpc()).getLatestBlockhash({ commitment: 'confirmed' }).send();
+  const { value: bh } = await (await rpc()).getLatestBlockhash({ commitment: 'confirmed' }).send(limit());
   const price = new Uint8Array(9);
   price[0] = 3;
   new DataView(price.buffer).setBigUint64(1, BigInt(config.priorityMicroLamports), true);
@@ -72,7 +83,7 @@ export async function compileLegacy(feePayer: string, ixs: unknown[]) {
     kit.createTransactionMessage({ version: 'legacy' }),
     (m: any) => kit.setTransactionMessageFeePayer(kit.address(feePayer), m),
     (m: any) => kit.setTransactionMessageLifetimeUsingBlockhash(bh, m),
-    (m: any) => kit.appendTransactionMessageInstructions([rise.buildSetComputeUnitLimitIx(400_000), cuPrice, ...ixs], m),
+    (m: any) => kit.appendTransactionMessageInstructions([rise.buildSetComputeUnitLimitIx(CU_LIMIT), cuPrice, ...ixs], m),
   );
   return kit.compileTransaction(msg);
 }
@@ -83,13 +94,14 @@ export async function sendAndConfirm(signed: any) {
   const r = await rpc();
   const sig = kit.getSignatureFromTransaction(signed);
   try {
-    await r.sendTransaction(kit.getBase64EncodedWireTransaction(signed), { encoding: 'base64', maxRetries: 3n, preflightCommitment: 'confirmed' }).send();
+    await r.sendTransaction(kit.getBase64EncodedWireTransaction(signed), { encoding: 'base64', maxRetries: 3n, preflightCommitment: 'confirmed' }).send(limit());
   } catch (e) {
-    throw new VenueError('rejected', `Solana did not accept the transaction: ${(e as Error).message}`);
+    // No answer is not a refusal: the transaction may be on its way, so its status is still read below.
+    if ((e as Error).name !== 'TimeoutError') throw new VenueError('rejected', `Solana did not accept the transaction: ${(e as Error).message}`);
   }
-  for (let i = 0; i < 45; i++) {
+  for (const end = Date.now() + 45_000; Date.now() < end; ) {
     await new Promise((res) => setTimeout(res, 1000));
-    const { value } = await r.getSignatureStatuses([sig]).send();
+    const value = await r.getSignatureStatuses([sig]).send({ abortSignal: AbortSignal.timeout(5_000) }).then((x: any) => x.value, () => null);
     const st = value?.[0];
     if (st?.err) throw new VenueError('rejected', `The transaction failed on Solana: ${JSON.stringify(st.err, (_, v) => (typeof v === 'bigint' ? String(v) : v))}`);
     if (st && (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized')) return sig as string;
@@ -110,7 +122,7 @@ export async function positionAuthority(wallet: string) {
   const { rise } = await sdk();
   const c = await phoenixClient();
   const pda = await c.pda.getTraderAddress({ authority: wallet, traderPdaIndex: 0, subaccountIndex: 0, phoenixProgramAddress: c.pda.getProgramAddress() });
-  const acct = await c.rpc.accounts.fetchAccount(pda);
+  const acct: any = await timed(c.rpc.accounts.fetchAccount(pda), 'Phoenix trader account');
   const data = acct?.data ?? acct;
   return data ? String(rise.getTraderDecoder().decode(data).positionAuthority) : null;
 }
@@ -276,17 +288,47 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
     onFill(cb) {
       listeners.push(cb);
     },
+    // Collateral history of subaccount 0 (the one Flume trades), newest first: deposits, withdrawals, and transfers
+    // between subaccounts, which move its equity too. The sign of a deposit or withdrawal comes from its category;
+    // a transfer carries none in USD, only its signed USDC amount in base units (6 decimals).
+    async transfers(sinceMs) {
+      let usd = 0;
+      let cursor = '';
+      for (let page = 0; page < 5; page++) { // ponytail: 500 collateral events at most; page further if an account moves money that often
+        const r = await getJson(`${API}/trader/${o.wallet}/collateral-history-v2?pdaIndex=0&limit=100${cursor ? `&nextCursor=${encodeURIComponent(cursor)}` : ''}`);
+        const rows: any[] = Array.isArray(r?.data) ? r.data : [];
+        for (const x of rows) {
+          if (Date.parse(x.timestamp) < sinceMs || (x.traderSubaccountIndex ?? 0) !== 0) continue;
+          if (x.category === 'deposit') usd += Math.abs(num(x.valueUsd));
+          else if (x.category === 'withdrawal') usd -= Math.abs(num(x.valueUsd));
+          else if (x.category === 'transfer' && x.symbol === 'USDC') usd += num(x.amount) / 1e6;
+        }
+        if (!r?.hasMore || !r.nextCursor || Date.parse(rows[rows.length - 1]?.timestamp) < sinceMs) break;
+        cursor = String(r.nextCursor);
+      }
+      if (!Number.isFinite(usd)) throw new VenueError('unavailable', 'Phoenix collateral history is not readable.');
+      return usd;
+    },
   };
   return client;
 }
+
+/**
+ * The fee of a transaction from compileLegacy, in lamports: 5,000 per signature plus the priority price on its
+ * compute unit limit.
+ */
+export const txFee = (signatures: number, microLamports = config.priorityMicroLamports) =>
+  5_000n * BigInt(signatures) + BigInt(Math.ceil((microLamports * CU_LIMIT) / 1_000_000));
 
 /** Return what is left on a delegate to the wallet (after a revoke), minus the fee. */
 export async function returnDelegateSol(delegateSecret: Uint8Array, wallet: string) {
   const { kit } = await sdk();
   const kp = await kit.createKeyPairFromBytes(delegateSecret);
   const addr = String(await kit.getAddressFromPublicKey(kp.publicKey));
-  const bal = BigInt(Math.floor((await solBalance(addr)) * LAMPORTS));
-  const fee = 10_000n + BigInt(Math.ceil((config.priorityMicroLamports * 400_000) / 1_000_000)); // base fee + priority
+  const { value } = await (await rpc()).getBalance(kit.address(addr)).send(limit());
+  const bal = BigInt(value);
+  // The exact fee, so the balance ends at 0: Solana refuses a transfer that leaves a balance under rent-exempt.
+  const fee = txFee(1); // the delegate alone signs and pays
   if (bal <= fee) return null;
   const tx = await compileLegacy(addr, [await transferIx(addr, wallet, bal - fee)]);
   return sendAndConfirm(await kit.signTransaction([kp], tx));

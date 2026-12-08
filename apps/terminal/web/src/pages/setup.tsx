@@ -58,8 +58,15 @@ export function useStart(path: string, done: string) {
 }
 
 // ── The shared steps ─────────────────────────────────────────────────────────
+/** Live with nobody signed in: live has no guests, so a plan cannot start. */
+const useSignedOut = () => {
+  const { config, me } = useApp();
+  return config?.mode === 'live' && me !== null && !me.wallet;
+};
+
 export function Wizard({ title, steps, current, reachable, onStep, children }: { title: string; steps: string[]; current: number; reachable: number; onStep: (i: number) => void; children: ReactNode }) {
   const { go } = useApp();
+  const signedOut = useSignedOut();
   return (
     <div className="wizard">
       <nav className="wizard-steps" aria-label={`${title} steps`}>
@@ -78,7 +85,10 @@ export function Wizard({ title, steps, current, reachable, onStep, children }: {
           ← All strategies
         </button>
       </nav>
-      <div className="wizard-body">{children}</div>
+      <div className="wizard-body">
+        {signedOut && <p className="notice">Sign in with your wallet first (top right): a plan trades your own venue accounts.</p>}
+        {children}
+      </div>
     </div>
   );
 }
@@ -152,6 +162,7 @@ export function SettingsStep(p: { title: string; intro: ReactNode; aside: ReactN
 
 export function ReviewStep({ intro, rows, run, label, onStart, onEdit }: { intro: ReactNode; rows: [string, ReactNode][]; run: ReturnType<typeof useStart>; label: string; onStart: () => void; onEdit: () => void }) {
   const { account } = useApp();
+  const signedOut = useSignedOut();
   return (
     <>
       <Heading title="Review and Start">{intro}</Heading>
@@ -170,7 +181,7 @@ export function ReviewStep({ intro, rows, run, label, onStart, onEdit }: { intro
         </p>
       )}
       <div className="review-actions">
-        <button type="button" className="submit cyan narrow" disabled={run.busy || !!account?.killed} onClick={onStart}>
+        <button type="button" className="submit cyan narrow" disabled={run.busy || signedOut || !!account?.killed} onClick={onStart}>
           {run.busy ? 'Starting…' : label}
         </button>
         <button type="button" className="mini-btn" disabled={run.busy} onClick={onEdit}>
@@ -256,7 +267,8 @@ export function MoneyField({ label, value, onChange, base, shares, shareLabel, e
 }) {
   const amount = (f: number) => (base ? Math.floor(base * f * 100) / 100 : NaN);
   const n = num(value);
-  const opts = [...(off ? [{ id: 'off', label: 'Off' }] : []), ...shares.map((f) => ({ id: String(f), label: `${+(f * 100).toFixed(1)}%` }))];
+  // No base (no equity yet, no size typed): a share of it is nothing, so those picks are off.
+  const opts = [...(off ? [{ id: 'off', label: 'Off' }] : []), ...shares.map((f) => ({ id: String(f), label: `${+(f * 100).toFixed(1)}%`, disabled: !base }))];
   const pressed = off && !(n > 0) ? 'off' : (shares.find((f) => amount(f) === n)?.toString() ?? '');
   return (
     <Field label={label} error={error} hint={hint}>
@@ -324,6 +336,28 @@ export function usePlanLeverage() {
   return { lev, setLev, free, short };
 }
 
+/** What the server checks a plan's orders against, read ahead so the wizard says so before Review. */
+export function usePlanLimits(sym: string, m?: MarketView) {
+  const { account } = useApp();
+  const s = account?.settings;
+  const pos = account?.positions.find((p) => p.sym === sym);
+  const price = midOf(m);
+  return {
+    /** The max per order, less the slippage: an order is valued at its average price, which can pass the mid by that much. */
+    maxOrder: s ? s.maxOrderUsd / (1 + s.slippageBps / 10_000) : null,
+    /** USD left under the max position per market, gross across both venues at mark. */
+    room: s ? Math.max(0, s.maxPositionUsd - (pos ? pos.gross * (pos.mark ?? price ?? 0) : 0)) : null,
+    maxPosition: s?.maxPositionUsd ?? null,
+    /** `usd` floored to the coarser lot of `venues`, as the venues floor each order before their $10 minimum. */
+    onLot: (usd: number, venues: readonly Venue[]) => {
+      const lot = Math.max(0, ...venues.map((v) => m?.venues.find((x) => x.venue === v)?.lot ?? 0));
+      return lot > 0 && price ? Math.floor(usd / price / lot + 1e-9) * lot * price : usd;
+    },
+  };
+}
+/** "$12.00" or "$12.00 ($6.50 on the venue's lot)" when the lot takes some off. */
+export const onLotText = (usd: number, lotted: number) => (lotted < usd - 0.005 ? `${fmtUsd(usd)} (${fmtUsd(lotted)} on the venue's lot)` : fmtUsd(usd));
+
 export const venueOptions = (each: string) => [{ id: 'auto' as const, label: `Best price per ${each}` }, ...VENUES.map((v) => ({ id: v, label: `${VENUE_NAMES[v]} only` }))];
 
 function DayChange({ m }: { m?: MarketView }) {
@@ -354,13 +388,18 @@ export function AgentSetup() {
   const lossN = num(loss);
   const targetN = target.trim() === '' ? 0 : num(target);
   const maxOrder = account?.settings.maxOrderUsd ?? null;
+  const lim = usePlanLimits(sym, m);
+  const lotted = lim.onLot(sizeN, venue === 'auto' ? VENUES : [venue]);
   const { lev, setLev, free, short } = usePlanLeverage();
   // One scalp at a time: its margin must fit on the venue it may trade on (either one, routed).
   const freeUsd = venue === 'auto' ? Math.max(free(['pacifica']) ?? 0, free(['phoenix']) ?? 0) : free([venue]);
   const problems = {
     size: !(sizeN >= 10)
       ? 'At least $10 a scalp.'
-      : maxOrder !== null && sizeN > maxOrder ? `Above your max order of ${fmtUsd(maxOrder)} on the Risk page: the agent's orders would be refused.` : short(sizeN / lev, freeUsd),
+      : lotted < 10 ? `${onLotText(sizeN, lotted)} a scalp is under the venues' $10 minimum order. Raise it.`
+      : lim.maxOrder !== null && sizeN > lim.maxOrder ? `Too close to your max order of ${fmtUsd(maxOrder)} on the Risk page: with slippage the agent's orders would be refused. Keep it under ${fmtUsd(lim.maxOrder)}.`
+      : lim.room !== null && sizeN > lim.room ? `Your max position of ${fmtUsd(lim.maxPosition)} in ${sym} on the Risk page leaves ${fmtUsd(lim.room)}: the agent's orders would be refused.`
+      : short(sizeN / lev, freeUsd),
     loss: !(lossN >= 0.5) ? 'At least $0.50.' : null,
     target: !(targetN >= 0) ? 'Zero or more; empty is off.' : null,
   };
@@ -378,7 +417,7 @@ export function AgentSetup() {
       {current === 0 && (
         <MarketStep
           s={s}
-          intro="Pick a market. The agent reads its D1, H4 and H1 trends, the AI sums them up, then you set up the trade."
+          intro={`Pick a market. The agent reads its D1, H4 and H1 trends, ${read?.source === 'model' ? 'the AI sums them up' : 'its rules sum them up'}, then you set up the trade.`}
           meaning={(r) => (r.market === 'mixed' ? 'For the agent: neither bias trades until D1 and H4 agree.' : `For the agent: a ${r.market === 'bullish' ? 'long' : 'short'} bias can trade from the start; the other side waits.`)}
           next={() => setStep(1)}
         />
@@ -489,10 +528,10 @@ export function AgentSetup() {
               <Line k="Session target" v={targetN > 0 ? `+${fmtUsd(targetN)}` : 'Off'} tone={targetN > 0 ? 'up' : undefined} />
               <Line k="Session length" v={hours(Number(session))} />
               <Line k="Fees per scalp, at most" v={Number.isFinite(sizeN) ? fmtUsd((sizeN * 2 * taker) / 10_000) : '—'} />
-              <Line k="AI governor" v={governor} />
+              <Line k="Size review" v={governor} />
             </>
           }
-          note="Flume's server watches each scalp's stop and target every second and closes at market, so they hold while the server runs. A scalp never risks more than the loss limit left. The AI only sizes the next scalps; it never places an order."
+          note={`Flume's server watches each scalp's stop and target every second and closes at market, so they hold while the server runs. A scalp never risks more than the loss limit left. ${read?.source === 'model' ? 'The AI only sizes the next scalps; it never places an order.' : 'The size of the next scalps follows fixed rules.'}`}
         />
       )}
 
@@ -502,7 +541,7 @@ export function AgentSetup() {
           label="Start Agent"
           onEdit={() => setStep(2)}
           onStart={() => run.start({ sym, bias, frame, venue, sizeUsd: sizeN, lossLimitUsd: lossN, profitTargetUsd: targetN, hours: Number(session), leverage: lev })}
-          intro={`The agent reads D1 and H4 and, while both point ${want}, scalps your ${bias} on the ${frame} chart, one position at a time, until the session is down ${fmtUsd(lossN)}${targetN > 0 ? ` or up ${fmtUsd(targetN)}` : ''}, or after ${hours(Number(session))}. The AI reviews the size every 15 minutes. You can stop it from the Agentic page at any time.`}
+          intro={`The agent reads D1 and H4 and, while both point ${want}, scalps your ${bias} on the ${frame} chart, one position at a time, until the session is down ${fmtUsd(lossN)}${targetN > 0 ? ` or up ${fmtUsd(targetN)}` : ''}, or after ${hours(Number(session))}. ${read?.source === 'model' ? 'The AI reviews' : 'Rules review'} the size every 15 minutes. You can stop it from the Agentic page at any time.`}
           rows={[
             ['Market', `${sym}, ${bias} bias`],
             ['Each scalp', `${fmtUsd(sizeN)}${price ? ` ≈ ${fmtSize(sizeN / price)} ${sym}` : ''}`],
@@ -512,7 +551,7 @@ export function AgentSetup() {
             ['Session loss limit', `−${fmtUsd(lossN)}`],
             ['Session target', targetN > 0 ? `+${fmtUsd(targetN)}` : 'Off'],
             ['Session length', hours(Number(session))],
-            ['AI governor', governor],
+            ['Size review', governor],
           ]}
         />
       )}
@@ -625,7 +664,7 @@ function ReadPanel({ sym, read, price, meaning }: { sym: string; read: Insight |
   );
 }
 
-/** D1, H4 and H1 side by side: the trend, how far the price sits from its 20 EMA, and which way that EMA is moving. */
+/** D1, H4 and H1 side by side: the trend, how far the last closed bar sits from its 20 EMA (the agent's input, not the live price), and which way that EMA is moving. */
 function TrendTable({ read }: { read: Insight }) {
   const rows = (['d1', 'h4', 'h1'] as const).map((k) => ({ k, t: read[k], f: read.frames[k] }));
   const top = Math.max(0.5, ...rows.map((r) => Math.abs(r.f.distPct)));
@@ -635,7 +674,7 @@ function TrendTable({ read }: { read: Insight }) {
         <tr>
           <th>Chart</th>
           <th>Trend</th>
-          <th>Price against its 20 EMA</th>
+          <th>Last close vs 20 EMA</th>
           <th className="r">EMA over 5 bars</th>
         </tr>
       </thead>

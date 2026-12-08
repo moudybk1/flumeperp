@@ -47,15 +47,18 @@ const onStep = (v: number, step: number, mode: 'floor' | 'round') => {
   return (n * step).toFixed(decimals(step));
 };
 
-/** Map a Pacifica error answer to a VenueError with Pacifica's own reason. */
-function venueError(status: number, body: any): VenueError {
+/**
+ * Map a Pacifica error answer to a VenueError with Pacifica's own reason. Only a signed request refused for its key
+ * is `revoked` (stored, never retried); any other 401/403 (a proxy, a rate guard) is passing, and retried.
+ */
+function venueError(status: number, body: any, signed: boolean): VenueError {
   const reason = String(body?.error ?? body?.message ?? `HTTP ${status}`);
   if (status === 429) return new VenueError('rate_limited', `Pacifica rate-limited the request: ${reason}`);
   if (status === 404 && /account not found/i.test(reason)) return new VenueError('no_account', reason);
-  if (status === 401 || status === 403 || /unauthori[sz]ed|verification failed|signer_invalid|signature_verification/i.test(`${reason} ${body?.error_id ?? ''}`)) {
+  if (signed && /verification failed|signer_invalid|signature_verification|invalid signature|agent/i.test(`${reason} ${body?.error_id ?? ''}`)) {
     return new VenueError('revoked', `Pacifica refused the agent key: ${reason}`);
   }
-  if (status >= 500) return new VenueError('unavailable', `Pacifica unreachable: ${reason}`);
+  if (status >= 500 || status === 401 || status === 403) return new VenueError('unavailable', `Pacifica unreachable: ${reason}`);
   return new VenueError('rejected', `Pacifica: ${reason}`);
 }
 
@@ -67,11 +70,11 @@ export async function pacificaPost(network: 'mainnet' | 'testnet', path: string,
     throw new VenueError('unavailable', `Pacifica unreachable: ${(e as Error).message}`);
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || data?.success === false) throw venueError(res.status, data);
+  if (!res.ok || data?.success === false) throw venueError(res.status, data, true);
   return data?.data ?? data; // success answers come wrapped or bare
 }
 
-async function pacificaGet(network: 'mainnet' | 'testnet', path: string) {
+async function pacificaGet(network: 'mainnet' | 'testnet', path: string, whole = false) {
   let res: Response;
   try {
     res = await fetch(`${REST[network]}${path}`, { signal: AbortSignal.timeout(10_000) });
@@ -79,8 +82,8 @@ async function pacificaGet(network: 'mainnet' | 'testnet', path: string) {
     throw new VenueError('unavailable', `Pacifica unreachable: ${(e as Error).message}`);
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || data?.success === false) throw venueError(res.status, data);
-  return data?.data ?? data;
+  if (!res.ok || data?.success === false) throw venueError(res.status, data, false);
+  return whole ? data : (data?.data ?? data);
 }
 
 export type PacificaOptions = {
@@ -88,6 +91,8 @@ export type PacificaOptions = {
   wallet: string; // the account (main wallet)
   agent: Keypair; // signs every order
   builderCode: string | null; // only once the wallet approved it
+  builderFeeBps?: number; // what the builder code adds to each order
+  mid?: (sym: string) => number | null; // values a market order against Pacifica's minimum
   fillsSince?: number; // read fills from here (ms); default: now
 };
 
@@ -165,6 +170,7 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
 
   return {
     venue,
+    feeBps: o.builderCode ? (o.builderFeeBps ?? 0) : 0,
     async connect() {
       const s = await refresh(); // 404 Account not found → no_account
       // Fills only: the session refreshes the account on its own tick, and asking twice ran past Pacifica's rate limit.
@@ -185,6 +191,11 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       if (!info) throw new VenueError('rejected', `Pacifica does not list ${r.sym}.`);
       const amount = onStep(r.size, info.lot, 'floor');
       if (Number(amount) <= 0) throw new VenueError('rejected', `The size is below Pacifica's lot of ${info.lot} ${r.sym}.`);
+      // Pacifica's minimum counts after the floor to its lot. Closes always go out.
+      const px = r.price ?? o.mid?.(r.sym);
+      if (!r.reduceOnly && px && Number(amount) * px < info.minUsd) {
+        throw new VenueError('rejected', `$${(Number(amount) * px).toFixed(2)} after rounding to Pacifica's lot of ${info.lot} ${r.sym} is under its $${info.minUsd} minimum order.`);
+      }
       if (!r.reduceOnly && r.leverage && leverageSet.get(r.sym) !== r.leverage) {
         try {
           await post('/account/leverage', 'update_leverage', { symbol: r.sym, leverage: Math.min(r.leverage, info.maxLeverage) });
@@ -206,7 +217,9 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       return { ref: r.clientId, status: 'resting' };
     },
     async cancel(sym, ref) {
-      await post('/orders/cancel', 'cancel_order', { symbol: sym, client_order_id: ref });
+      // An order placed outside Flume has no client id: its ref is Pacifica's own order id.
+      const external = last?.orders.find((x) => x.ref === ref)?.external;
+      await post('/orders/cancel', 'cancel_order', external ? { symbol: sym, order_id: Number(ref) } : { symbol: sym, client_order_id: ref });
     },
     async cancelAll() {
       await post('/orders/cancel_all', 'cancel_all_orders', { all_symbols: true, exclude_reduce_only: false });
@@ -225,6 +238,29 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
     },
     onFill(cb) {
       listeners.push(cb);
+    },
+    // Balance history without trades lists deposit, deposit_release, withdraw, subaccount_transfer and payout. The sign
+    // comes from the type (the docs do not give the amount's); deposit_release only moves a deposit already counted.
+    // The order of pages is not documented either: newest first stops at the first page older than `sinceMs`.
+    async transfers(sinceMs) {
+      let usd = 0;
+      let cursor = '';
+      for (let page = 0; page < 5; page++) { // ponytail: 500 transfer events at most; page further if an account moves money that often
+        const r = await pacificaGet(o.network, `/account/balance/history?account=${o.wallet}&start_time=${sinceMs}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, true);
+        const rows: any[] = Array.isArray(r?.data) ? r.data : [];
+        for (const x of rows) {
+          if (Number(x.created_at) < sinceMs) continue;
+          const a = Math.abs(Number(x.amount));
+          if (x.event_type === 'deposit' || x.event_type === 'payout') usd += a;
+          else if (x.event_type === 'withdraw') usd -= a;
+          else if (x.event_type === 'subaccount_transfer') usd += Number(x.amount); // either way: only its sign can tell
+        }
+        const newestFirst = rows.length < 2 || Number(rows[0].created_at) >= Number(rows[rows.length - 1].created_at);
+        if (!r?.has_more || !r.next_cursor || (newestFirst && Number(rows[rows.length - 1]?.created_at) < sinceMs)) break;
+        cursor = String(r.next_cursor);
+      }
+      if (!Number.isFinite(usd)) throw new VenueError('unavailable', 'Pacifica balance history is not readable.');
+      return usd;
     },
   };
 }

@@ -46,6 +46,8 @@ export class VenueError extends Error {
 
 export interface VenueClient {
   readonly venue: Venue;
+  /** bps this account adds to the venue's own fee on each order (Pacifica's builder fee, once approved). */
+  readonly feeBps?: number;
   /** Validate access, load the account, start fill polling. */
   connect(): Promise<AccountState>;
   /** Stop timers. */
@@ -62,4 +64,6 @@ export interface VenueClient {
   flatten(slippageBps: number): Promise<void>;
   /** Deliver each new fill once. */
   onFill(cb: (f: VenueFill) => void): void;
+  /** USD moved into the account since `sinceMs` (deposits positive, withdrawals negative), from the venue's own records. */
+  transfers?(sinceMs: number): Promise<number>;
 }

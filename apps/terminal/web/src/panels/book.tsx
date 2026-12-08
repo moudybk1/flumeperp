@@ -149,7 +149,7 @@ function Trades({ sym }: { sym: string }) {
       <div className="book-cols">
         <span>Price</span>
         <span>Size ({sym})</span>
-        <span>Time</span>
+        <span>Time (UTC)</span>
       </div>
       <div className="trades">
         {!trades ? (

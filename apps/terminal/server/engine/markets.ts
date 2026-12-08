@@ -27,6 +27,7 @@ export function venueView(f: MarketFeed, sym: string, depth = 0) {
     fundingHourly: t?.fundingHourly ?? null,
     makerFeeBps: fees?.makerBps ?? null,
     takerFeeBps: fees?.takerBps ?? null,
+    tick: f.tick?.(sym) ?? null, // limit prices round to it (Pacifica)
     ageMs,
     bids: depth && b ? b.bids.slice(0, depth) : [],
     asks: depth && b ? b.asks.slice(0, depth) : [],
@@ -63,9 +64,10 @@ export function routableBooks(feeds: MarketFeed[], sym: string, tradable: (venue
   return out;
 }
 
-/** Base size for a USD notional at the reference price: the mid of the first venue with a book (Blueprint §10.3). */
+/** Base size for a USD notional at the reference price: the mid of the first venue with a live book, else with any book (Blueprint §10.3). */
 export function sizeForUsd(feeds: MarketFeed[], sym: string, usd: number) {
-  for (const f of feeds) {
+  const fresh = (f: MarketFeed) => f.live() && Date.now() - (f.book(sym)?.at ?? 0) < STALE_MS;
+  for (const f of [...feeds.filter(fresh), ...feeds.filter((f) => !fresh(f))]) {
     const b = f.book(sym);
     const bid = b?.bids[0]?.price;
     const ask = b?.asks[0]?.price;

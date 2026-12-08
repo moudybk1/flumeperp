@@ -13,12 +13,17 @@ export function pacificaFeed(syms: string[], fees: { takerBps: number; makerBps:
   const books = new Map<string, Book>();
   const tickers = new Map<string, Ticker>();
   const lots = new Map<string, number>();
+  const ticks = new Map<string, number>();
   let sock: { lastMessageAt(): number } | undefined;
 
   async function loadLots() {
     try {
       const r = await getJson(`${REST[network]}/info`);
-      for (const m of r.data ?? []) if (syms.includes(m.symbol)) lots.set(m.symbol, Number(m.lot_size));
+      for (const m of r.data ?? []) {
+        if (!syms.includes(m.symbol)) continue;
+        lots.set(m.symbol, Number(m.lot_size));
+        ticks.set(m.symbol, Number(m.tick_size));
+      }
     } catch (e) {
       console.error(`pacifica: market list failed (${(e as Error).message}); retrying in 10 s`);
       setTimeout(loadLots, 10_000);
@@ -62,6 +67,7 @@ export function pacificaFeed(syms: string[], fees: { takerBps: number; makerBps:
     book: (s) => books.get(s),
     ticker: (s) => tickers.get(s),
     lot: (s) => lots.get(s),
+    tick: (s) => ticks.get(s),
     fees: () => fees, // configured base-tier rate until account rates are read (later slice)
 
     // GET /kline: { t, o, h, l, c, v } with prices as strings; at most 4000 candles per call.

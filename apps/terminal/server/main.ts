@@ -15,6 +15,7 @@ import { RiskError } from './engine/risk.ts';
 import { createSessions, RateLimited, type Session } from './engine/session.ts';
 import { plansFor, type Plans } from './engine/plans.ts';
 import { live, LiveError } from './venues/live.ts';
+import { VenueError } from './venues/types.ts';
 import { FRAMES, llmModel, llmReady, readMarket, type Frame } from './engine/agent.ts';
 
 const { markets: MARKETS } = config;
@@ -31,6 +32,13 @@ async function sessionFor(id: Identity): Promise<{ s: Session; p: Plans }> {
   if (!p) plans.set(id.uid, (p = plansFor(s, feedOf)));
   return { s, p };
 }
+// Paper guests idle ten minutes, with nothing open, stop ticking; their next request restores them.
+setInterval(() => {
+  for (const uid of sessions.evict(10 * 60_000, (s) => !!plans.get(s.user.id)?.hasRunning())) {
+    plans.get(uid)?.stop();
+    plans.delete(uid);
+  }
+}, 60_000).unref();
 
 const publicConfig = {
   mode: config.mode,
@@ -47,7 +55,13 @@ const publicConfig = {
   paperBalanceUsd: config.paperBalanceUsd,
   slippageBps: config.slippageBps,
 };
-const markets = () => ({ markets: MARKETS.map((s) => marketView(feeds, s)) });
+// With each venue's lot: the plan wizards floor a slice to it, as the venues do, before checking the $10 minimum.
+const markets = () => ({
+  markets: MARKETS.map((s) => {
+    const m = marketView(feeds, s);
+    return { ...m, venues: m.venues.map((v) => ({ ...v, lot: feedOf(v.venue).lot(s) ?? null })) };
+  }),
+});
 /** The agent's market read: D1, H4 and H1 summed up by the model (or the rules), cached ten minutes per market. */
 const insight = (sym: string) => {
   const price = marketView(feeds, sym).venues.find((v) => v.mid !== null)?.mid;
@@ -55,14 +69,16 @@ const insight = (sym: string) => {
   return readMarket(feeds, sym, price);
 };
 
-// Venue REST reads (candles, trades) shared by every browser for a few seconds.
-const cache = new Map<string, { at: number; value: Promise<unknown> }>();
+// Venue REST reads (candles, trades) shared by every browser for a few seconds. A failure is kept 5 s (30 s after a
+// 429), so every browser's poll does not ask the venue again at once while it is refusing.
+const cache = new Map<string, { until: number; value: Promise<unknown> }>();
 function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.value as Promise<T>;
+  if (hit && Date.now() < hit.until) return hit.value as Promise<T>;
   const value = load();
-  cache.set(key, { at: Date.now(), value });
-  value.catch(() => cache.delete(key));
+  const entry = { until: Date.now() + ttlMs, value };
+  cache.set(key, entry);
+  value.catch((e: Error) => (entry.until = Date.now() + (/\b429\b/.test(e?.message ?? '') ? 30_000 : 5_000)));
   return value;
 }
 
@@ -125,18 +141,28 @@ const venueOf = (v: unknown, auto: boolean, field = 'venue'): Venue | 'auto' => 
   if (v === 'pacifica' || v === 'phoenix' || (auto && v === 'auto')) return v;
   throw invalid(`Venue must be ${auto ? 'auto, ' : ''}pacifica or phoenix.`, field);
 };
+// The names people see on the forms, for error messages; a field without one keeps its API name.
+const LABELS: Record<string, string> = {
+  maxOrderUsd: 'Max per order', maxPositionUsd: 'Max position per market', dailyLossUsd: 'Daily loss limit', leverage: 'Leverage',
+  slippageBps: 'Slippage (bps)', size: 'Size', notionalUsd: 'Order value (USD)', usd: 'Order value (USD)', price: 'Price', slices: 'Slices',
+  durationMin: 'Duration (minutes)', intervalSec: 'Interval (seconds)', stopLossUsd: 'Stop loss (USD)', takeProfitUsd: 'Take profit (USD)',
+  sizeUsd: 'Size per scalp (USD)', lossLimitUsd: 'Session loss limit (USD)', profitTargetUsd: 'Session target (USD)', hours: 'Session length (hours)',
+};
+const fmtN = (n: number) => n.toLocaleString('en-US');
 function numberOf(v: unknown, field: string, min: number, max: number, fallback?: number) {
+  const label = LABELS[field] ?? field;
   if (v === undefined || v === null || v === '') {
     if (fallback !== undefined) return fallback;
-    throw invalid(`Give ${field}.`, field);
+    throw invalid(`${label} is required.`, field);
   }
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
-  if (!Number.isFinite(n) || n < min || n > max) throw invalid(`${field} must be between ${min} and ${max}.`, field);
+  if (!Number.isFinite(n)) throw invalid(`${label} must be a number${typeof v === 'string' && v.includes(',') ? ', without commas' : ''}.`, field);
+  if (n < min || n > max) throw invalid(`${label} must be from ${fmtN(min)} to ${fmtN(max)}.`, field);
   return n;
 }
 const intOf = (v: unknown, field: string, min: number, max: number, fallback?: number) => {
   const n = numberOf(v, field, min, max, fallback);
-  if (!Number.isInteger(n)) throw invalid(`${field} must be a whole number.`, field);
+  if (!Number.isInteger(n)) throw invalid(`${LABELS[field] ?? field} must be a whole number.`, field);
   return n;
 };
 const slippageOf = (v: unknown, fallback?: number) => {
@@ -261,7 +287,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     let size = q.get('size') ? numberOf(q.get('size'), 'size', 0, 1e12) : null;
     if (size === null && q.get('usd')) size = sizeForUsd(feeds, sym, numberOf(q.get('usd'), 'usd', 1, 10_000_000));
     if (size === null) throw invalid('Give size or usd.', 'usd');
-    return json(res, 200, route(sym, side, size, routableBooks(feeds, sym, () => true), slippageBps)); // hypothetical: every venue tradable
+    // Signed in: the venues this account can trade on now, at its own fees. Otherwise hypothetical: every venue tradable.
+    const who = identify(tokenOf(req));
+    const s = who && sessions.get(who.uid);
+    return json(res, 200, route(sym, side, size, s ? s.books(sym) : routableBooks(feeds, sym, () => true), slippageBps));
   }
   if (key === 'GET /api/candles') {
     const sym = symOf(q.get('sym'));
@@ -308,17 +337,21 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     streams.add(res);
     send(res, 'markets', markets());
+    // Before the await: a client that leaves while its session opens must not leave a stream or a subscriber behind.
     let off = () => {};
+    let gone = false;
+    res.on('close', () => {
+      gone = true;
+      streams.delete(res);
+      off();
+    });
     if (id) {
       const { s, p } = await sessionFor(id);
+      if (gone) return;
       off = s.subscribe((e, d) => send(res, e, d));
       send(res, 'account', s.account());
       send(res, 'plans', p.list());
     }
-    req.on('close', () => {
-      streams.delete(res);
-      off();
-    });
     return;
   }
 
@@ -366,6 +399,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (key === 'POST /api/kill') {
     await readJson(req);
+    if (s.killRunning) throw new HttpError(409, 'kill_running', 'Kill already running: it is cancelling orders and closing positions now.');
     return json(res, 200, await s.kill('manual'));
   }
   if (key === 'POST /api/resume') {
@@ -494,6 +528,8 @@ const server = createServer((req, res) => {
     }
     if (e instanceof RiskError) return json(res, 400, { error: 'refused', message: e.message, field: e.field });
     if (e instanceof RateLimited) return json(res, 429, { error: 'rate_limited', message: e.message });
+    // A venue's own refusal (a cancel Pacifica rejects, a rate limit) is the venue's reason, not a server fault.
+    if (e instanceof VenueError) return json(res, e.code === 'rate_limited' ? 429 : e.code === 'unavailable' ? 503 : 400, { error: e.code, message: e.message });
     console.error(e);
     json(res, 500, { error: 'unexpected', message: 'Something went wrong on the server. Try again.' });
   });

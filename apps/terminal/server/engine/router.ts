@@ -51,7 +51,10 @@ export function sweep(levels: Level[], size: number, limit: number, side: Side) 
 
 /** Price `size` base units on every venue's book, fees included, and pick the cheapest complete, tradable venue. */
 export function route(sym: string, side: Side, size: number, books: VenueBook[], slippageBps: number, at = Date.now()): Route {
-  const mids = books.map(mid).filter((m) => m !== null);
+  // The limit comes from the books Flume can trade on: a dead feed's last mid must not set it. With none tradable
+  // nothing is chosen anyway, and every book still gets a price for the view.
+  const live = books.filter((b) => b.tradable);
+  const mids = (live.length ? live : books).map(mid).filter((m) => m !== null);
   const s = slippageBps / 10_000;
   const limit = mids.length === 0 ? null : side === 'buy' ? Math.min(...mids) * (1 + s) : Math.max(...mids) * (1 - s);
 

@@ -37,10 +37,11 @@ export type OrderRecord = {
   size: number;
   type: 'market' | 'limit';
   price: number | null;
-  status: 'sent' | 'resting' | 'rejected' | 'filled';
+  status: 'sent' | 'resting' | 'rejected' | 'filled' | 'unknown'; // unknown: it left, and no answer came in time; it may still fill
   ref: string | null;
   error?: string;
   route?: Route | null;
+  fill?: { size: number; price: number }; // what filled by the time the venue answered: size and average price
 };
 
 export class RateLimited extends Error {}
@@ -62,8 +63,10 @@ const TICK_MS = config.mode === 'live' ? 5_000 : 3_000;
 export function createSessions(feeds: MarketFeed[]) {
   const sessions = new Map<number, Session>();
   const feed = (v: Venue) => feeds.find((f) => f.venue === v)!;
+  const usedAt = new Map<number, number>();
 
   async function open(user: { id: number; wallet: string }) {
+    usedAt.set(user.id, Date.now());
     let s = sessions.get(user.id);
     if (!s) {
       s = new Session(user, feed);
@@ -73,7 +76,24 @@ export function createSessions(feeds: MarketFeed[]) {
     await s.ready; // a second request that arrives while the venues are still connecting waits for them too
     return s;
   }
-  return { open, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
+  /**
+   * Drop guest sessions unused for `idleMs` that nobody watches and that hold nothing (no plan, position or resting
+   * order), so a public paper server does not tick every past visitor forever. The next request restores one from
+   * the database. Returns the user ids dropped.
+   */
+  function evict(idleMs: number, busy: (s: Session) => boolean) {
+    const out: number[] = [];
+    for (const [uid, s] of sessions) {
+      if (!s.user.wallet.startsWith('guest:') || s.watchers() || Date.now() - (usedAt.get(uid) ?? 0) < idleMs || busy(s)) continue;
+      if (s.venuesView().some((v) => v.positions.length || v.orders.length)) continue;
+      s.stop();
+      sessions.delete(uid);
+      usedAt.delete(uid);
+      out.push(uid);
+    }
+    return out;
+  }
+  return { open, evict, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
 }
 
 export class Session {
@@ -108,6 +128,10 @@ export class Session {
     clearInterval(this.timer);
     for (const c of this.clients.values()) c.close();
   }
+  /** A Kill is running now: a second one would return before it is done. */
+  get killRunning() {
+    return this.killing;
+  }
 
   /** (Re)build one venue's client: paper always connects; live needs an active stored key. */
   async connectVenue(v: Venue) {
@@ -120,6 +144,7 @@ export class Session {
       if (config.mode === 'paper') {
         const row = get<{ json: string }>('select json from paper_accounts where user_id = ? and venue = ?', this.user.id, v);
         const acct: PaperVenue = row ? JSON.parse(row.json) : newPaperVenue(config.paperBalanceUsd);
+        this.dropResting(v); // paper resting orders live in the client's memory: a new client starts with none
         client = paperClient(
           v,
           this.feed(v),
@@ -159,6 +184,10 @@ export class Session {
   subscribe(p: Push) {
     this.pushers.add(p);
     return () => this.pushers.delete(p);
+  }
+  /** Open streams on this session. */
+  watchers() {
+    return this.pushers.size;
   }
   push(eventName: string, data: unknown) {
     for (const p of this.pushers) p(eventName, data);
@@ -200,10 +229,11 @@ export class Session {
     // Each venue is measured against its own first equity of the day (venue_days, kept by the tick). A venue connected
     // at noon starts from its noon equity, and one that drops out keeps the loss it had: neither moves the total.
     const d = today();
-    const rows = all<{ start_equity: number; equity: number }>('select start_equity, equity from venue_days where user_id = ? and day = ?', this.user.id, d);
-    const sum = (k: 'start_equity' | 'equity') => rows.reduce((n, r) => n + r[k], 0);
+    const rows = all<{ start_equity: number; equity: number; transfers: number }>('select start_equity, equity, transfers from venue_days where user_id = ? and day = ?', this.user.id, d);
+    const sum = (k: 'start_equity' | 'equity' | 'transfers') => rows.reduce((n, r) => n + r[k], 0);
     const equity = rows.length ? sum('equity') : this.equity();
-    const startEquity = rows.length ? sum('start_equity') : equity;
+    // Money moved in or out since then is not a result: it moves the start, not the loss.
+    const startEquity = rows.length ? sum('start_equity') + sum('transfers') : equity;
     return { day: d, startEquity, equity, lossUsd: Math.max(0, startEquity - equity), limitUsd: this.settings().dailyLossUsd };
   }
   /** Net size each running plan holds per venue and market, from its own fills: who manages which part of a position. */
@@ -309,13 +339,25 @@ export class Session {
     const notionalUsd = size * price;
     const mid = midOf(this.feed(v), o.sym);
 
-    // Gross position in this market across both venues after the order, at mid.
+    // Orders on their way that the venue's last account state cannot show yet (a live state is a REST snapshot up to
+    // 5 s old): still sending or unknown, or journaled after that snapshot.
+    const flying = all<{ venue: Venue; sym: string; side: Side; size: number; status: string; created_at: number }>(
+      "select venue, sym, side, size, status, created_at from orders where user_id = ? and reduce_only = 0 and status in ('sending', 'unknown', 'sent', 'resting', 'filled') and created_at > ?",
+      this.user.id, Date.now() - 120_000,
+    ).filter((x) => x.status === 'sending' || x.status === 'unknown' || x.created_at > (this.clients.get(x.venue)?.state()?.at ?? 0));
+    // Gross position in this market across both venues after the order, at mid, as if every order on the same side
+    // that rests on the venue or is on its way fills too.
+    const dir = o.side === 'buy' ? 1 : -1;
     let grossAfter = 0;
     for (const [cv, c] of this.clients) {
       const pos = c.state()?.positions.find((p) => p.sym === o.sym)?.size ?? 0;
-      const after = cv === v ? pos + (o.side === 'buy' ? size : -size) : pos;
+      const resting = (c.state()?.orders ?? []).filter((x) => x.sym === o.sym && x.side === o.side && !x.reduceOnly).reduce((n, x) => n + x.size - x.filled, 0);
+      const sending = flying.filter((x) => x.venue === cv && x.sym === o.sym && x.side === o.side).reduce((n, x) => n + x.size, 0);
+      const after = pos + dir * (resting + sending + (cv === v ? size : 0));
       grossAfter += Math.abs(after) * (midOf(this.feed(cv), o.sym) ?? price);
     }
+    // Margin those orders on their way will hold on this venue (resting orders the venue already holds margin for).
+    const flyingMargin = flying.filter((x) => x.venue === v).reduce((n, x) => n + x.size * (midOf(this.feed(v), x.sym) ?? 0), 0) / leverage;
 
     gate({
       size,
@@ -329,7 +371,7 @@ export class Session {
       limitPrice: type === 'limit' ? price : undefined,
       venueMid: mid,
       slippageBps,
-      availableUsd: st?.availableUsd ?? null,
+      availableUsd: st ? st.availableUsd - flyingMargin : null,
     });
 
     // Journal first: route, then the order as `sending`, then the venue's answer.
@@ -349,6 +391,7 @@ export class Session {
       id, this.user.id, v, o.sym, o.side, size, type, type === 'limit' ? price : null, o.reduceOnly ? 1 : 0, source, planId, routeId, id, now, now,
     );
     const record: OrderRecord = { id, venue: v, sym: o.sym, side: o.side, size, type, price: type === 'limit' ? price : null, status: 'sent', ref: null, route: r };
+    let left = false; // the venue client names the order just before it goes out
     try {
       const res = await client.place({
         sym: o.sym,
@@ -361,16 +404,24 @@ export class Session {
         slippageBps,
         leverage,
         clientId: id,
-        onRef: (ref) => run('update orders set venue_ref = ? where id = ?', ref, id),
+        onRef: (ref) => {
+          left = true;
+          run('update orders set venue_ref = ? where id = ?', ref, id);
+        },
       });
       record.ref = res.ref;
-      const filled = get<{ n: number }>('select count(*) n from fills where user_id = ? and order_id = ?', this.user.id, id)!.n > 0;
-      record.status = filled ? 'filled' : res.status;
+      // Paper fills before place() returns; a live fill usually lands later, and the ticket then shows the quote.
+      const f = get<{ size: number | null; px: number | null }>('select sum(size) size, sum(size * price) / sum(size) px from fills where user_id = ? and order_id = ?', this.user.id, id)!;
+      if (f.size && f.px) record.fill = { size: f.size, price: f.px };
+      record.status = record.fill ? 'filled' : res.status;
       run("update orders set status = ?, venue_ref = coalesce(?, venue_ref), updated_at = ? where id = ? and status = 'sending'", res.status, res.ref, Date.now(), id);
     } catch (e) {
-      record.status = 'rejected';
+      // A refusal is final. A timeout or a lost answer after the order left is not (Pacifica aborts at 10 s, Phoenix
+      // stops waiting at 45 s): the order is journaled as unknown, and a fill that already landed is never overwritten.
+      const unknown = left && !(e instanceof VenueError && e.code !== 'unavailable');
       record.error = (e as Error).message;
-      run("update orders set status = 'rejected', error = ?, updated_at = ? where id = ?", record.error, Date.now(), id);
+      run("update orders set status = ?, error = ?, updated_at = ? where id = ? and status = 'sending'", unknown ? 'unknown' : 'rejected', record.error, Date.now(), id);
+      record.status = get<{ status: OrderRecord['status'] }>('select status from orders where id = ?', id)!.status;
     }
     event(this.user.id, 'order', { id, venue: v, sym: o.sym, side: o.side, size, source, status: record.status, error: record.error });
     this.push('order', record);
@@ -378,8 +429,18 @@ export class Session {
     return record;
   }
 
+  /** The venues' feeds, each fee raised by what this account adds to it (Pacifica's builder fee, once approved). */
   private allFeeds() {
-    return VENUES.map((v) => this.feed(v));
+    return VENUES.map((v) => {
+      const f = this.feed(v);
+      const extra = this.clients.get(v)?.feeBps ?? 0;
+      if (!extra) return f;
+      return { ...f, fees: (sym: string) => { const x = f.fees(sym); return x && { takerBps: x.takerBps + extra, makerBps: x.makerBps + extra }; } };
+    });
+  }
+  /** The books this account's market orders route on: its own fees, and only venues it can trade on now. */
+  books(sym: string) {
+    return routableBooks(this.allFeeds(), sym, (v, live) => live && this.clients.has(v));
   }
 
   /** Journal a fill once; link it to the Flume order that caused it, else mark it external. */
@@ -403,12 +464,24 @@ export class Session {
     const out: OrderRecord[] = [];
     for (const [v, c] of this.clients) {
       if (venue && v !== venue) continue;
-      const pos = c.state()?.positions.find((p) => p.sym === sym);
-      if (!pos || pos.size === 0) continue;
-      try {
-        out.push(await this.order({ sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), reduceOnly: true, venue: v, slippageBps }, source));
-      } catch (e) {
-        out.push({ id: randomUUID(), venue: v, sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+      // A size the visible book cannot take whole within the slippage (Pacifica shows ten levels) goes out in parts:
+      // what fills now, then the rest on the next book, up to four orders. Reduce-only: no part can open the other side.
+      for (let part = 0; part < 4; part++) {
+        const pos = c.state()?.positions.find((p) => p.sym === sym);
+        if (!pos || pos.size === 0) break;
+        const side = pos.size > 0 ? 'sell' : 'buy';
+        const whole = Math.abs(pos.size);
+        const q = route(sym, side, whole, routableBooks(this.allFeeds(), sym, () => true), slippageBps ?? this.settings().slippageBps).quotes.find((x) => x.venue === v);
+        const size = q && !q.complete && q.fillable > 0 ? q.fillable : whole;
+        try {
+          const o = await this.order({ sym, side, size, reduceOnly: true, venue: v, slippageBps }, source);
+          out.push(o);
+          if (o.status === 'rejected' || size === whole) break;
+        } catch (e) {
+          out.push({ id: randomUUID(), venue: v, sym, side, size, type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+          break;
+        }
+        await c.refresh().catch(() => {});
       }
     }
     return out;
@@ -440,7 +513,13 @@ export class Session {
         [...this.clients].map(async ([v, c]) => {
           // The cancels run beside the closes: one that fails or hangs (a Phoenix transaction can take 45 s) must
           // not keep a position open.
-          const cancel = c.cancelAll().then(() => null, (e: Error) => `orders not cancelled (${e.message})`);
+          const cancel = c.cancelAll().then(
+            () => {
+              this.dropResting(v);
+              return null;
+            },
+            (e: Error) => `orders not cancelled (${e.message})`,
+          );
           for (let round = 0; round < rounds[v]; round++) {
             const open = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
             if (!open.length) break;
@@ -452,6 +531,9 @@ export class Session {
           return { venue: v, ok: !errors.length, left: left.length > 0, ...(errors.length ? { error: errors.join('; ') } : {}) };
         }),
       );
+      // A venue whose key failed to connect: Flume can neither see nor close what it holds there. It counts as not
+      // closed, and the Kill stays pending so the tick tries again once the venue reconnects.
+      for (const v of this.blind()) out.push({ venue: v, ok: false, left: true, error: `not connected (${this.venueState.get(v)!.message}); its orders and positions were not closed` });
       const pending = out.some((r) => r.left);
       const results = out.map(({ left: _, ...r }) => r);
       this.saveSettings({ killed: { ...killed, pending } });
@@ -468,7 +550,40 @@ export class Session {
       this.killTriedAt = Date.now();
     }
   }
+  private transfersAt = new Map<Venue, number>();
+  /** Deposits and withdrawals on each venue since its first equity of the day, from the venue's own records, when the
+   *  last figure is older than `maxAgeMs`. A venue that does not answer keeps its last figure. */
+  private async syncTransfers(maxAgeMs: number) {
+    const d = today();
+    await Promise.all(
+      [...this.clients].map(async ([v, c]) => {
+        if (!c.transfers || Date.now() - (this.transfersAt.get(v) ?? 0) < maxAgeMs) return;
+        const row = get<{ started_at: number | null }>('select started_at from venue_days where user_id = ? and day = ? and venue = ?', this.user.id, d, v);
+        if (!row) return;
+        this.transfersAt.set(v, Date.now());
+        try {
+          const usd = await c.transfers(row.started_at ?? Date.parse(`${d}T00:00:00Z`));
+          if (Number.isFinite(usd)) run('update venue_days set transfers = ? where user_id = ? and day = ? and venue = ?', usd, this.user.id, d, v);
+        } catch {}
+      }),
+    );
+  }
+  /** Venues with a key that did not connect: what they hold is unknown. */
+  private blind() {
+    return VENUES.filter((v) => !this.clients.has(v) && this.venueState.get(v)!.state === 'error');
+  }
+  /** The venue holds none of this user's resting orders any more (cancelled, or a paper account rebuilt): the journal says so. */
+  private dropResting(v: Venue) {
+    run("update orders set status = 'cancelled', updated_at = ? where user_id = ? and venue = ? and status = 'resting'", Date.now(), this.user.id, v);
+  }
   resume() {
+    // A Kill still closing would set the stop again when it finishes.
+    if (this.killing) throw new RiskError('The Kill is still closing positions. Resume once it is done.');
+    // Resuming over the limit would only be Killed again on the next tick.
+    const d = this.day();
+    if (d.lossUsd >= d.limitUsd) {
+      throw new RiskError(`Today's loss is ${fmt(d.lossUsd)} USD, at or over your ${fmt(d.limitUsd)} USD daily limit. Raise the limit to resume, or wait for 00:00 UTC.`, 'dailyLossUsd');
+    }
     this.saveSettings({ killed: null });
     event(this.user.id, 'resumed');
     this.push('account', this.account());
@@ -488,10 +603,15 @@ export class Session {
     for (const [v, c] of this.clients) {
       const st = c.state();
       if (!st) continue;
-      run(
-        'insert into venue_days (user_id, day, venue, start_equity, equity) values (?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
-        this.user.id, d, v, st.equityUsd, st.equityUsd,
-      );
+      // A missing or zero equity (an answer without the field) is no reading: it would count the whole account as lost.
+      // Paper values a position at its entry price until the venue's book arrives: no day row from that either, or the
+      // first tick after a restart across midnight would start the day at entry prices (a phantom loss once the books come).
+      if (st.equityUsd > 0 && st.positions.every((p) => midOf(this.feed(v), p.sym) !== null)) {
+        run(
+          'insert into venue_days (user_id, day, venue, start_equity, equity, started_at) values (?, ?, ?, ?, ?, ?) on conflict(user_id, day, venue) do update set equity = excluded.equity',
+          this.user.id, d, v, st.equityUsd, st.equityUsd, st.at,
+        );
+      }
       // An account the venue has stopped reporting: say so, once, and say when it is back.
       const vs = this.venueState.get(v)!;
       const silent = now - st.at > STALE_ACCOUNT_MS;
@@ -500,9 +620,16 @@ export class Session {
         alert(this.user.id, 'venue_down', `${NAMES[v]} stopped reporting the account; nothing new opens there until it answers.`, { venue: v });
       } else if (!silent && vs.state === 'error') this.venueState.set(v, { state: 'connected', message: null });
     }
-    const day = this.day();
+    // A withdrawal is not a loss. The venues' records cost rate limit (Pacifica: about 9 of 100 credits a minute), so
+    // they are read every 5 minutes, every minute near the limit, and fresh before a daily-loss Kill.
+    await this.syncTransfers(300_000);
+    let day = this.day();
     const s = this.settings();
-    const exposed = [...this.clients.values()].some((c) => (c.state()?.positions ?? []).some((p) => p.size !== 0));
+    if (day.lossUsd >= 0.7 * s.dailyLossUsd) {
+      await this.syncTransfers(!s.killed && day.lossUsd >= s.dailyLossUsd ? 0 : 60_000);
+      day = this.day();
+    }
+    const exposed = this.blind().length > 0 || [...this.clients.values()].some((c) => (c.state()?.positions ?? []).some((p) => p.size !== 0));
     if (!s.killed && day.lossUsd >= s.dailyLossUsd) void this.kill('daily_loss');
     else if (day.lossUsd >= 0.7 * s.dailyLossUsd && this.warnedDay !== d) {
       this.warnedDay = d;
@@ -534,7 +661,8 @@ export class Session {
     if (kind === 'orders') return all('select * from orders where user_id = ? order by created_at desc limit ?', uid, limit);
     if (kind === 'fills') return all('select * from fills where user_id = ? order by ts desc limit ?', uid, limit);
     if (kind === 'routes') {
-      return all<{ quotes: string }>('select * from routes where user_id = ? order by id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
+      // With the order's status: a route the venue then refused saved nothing.
+      return all<{ quotes: string }>('select r.*, o.status from routes r left join orders o on o.route_id = r.id where r.user_id = ? order by r.id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
     }
     return all<{ detail: string }>('select * from events where user_id = ? order by id desc limit ?', uid, limit).map((e) => ({ ...e, detail: JSON.parse(e.detail) }));
   }
@@ -554,5 +682,5 @@ export const STALE_BOOK_MS = STALE_MS;
 export type Account = ReturnType<Session['account']>;
 export type FillRow = { id: string; venue: Venue; sym: string; side: Side; size: number; price: number; fee: number; liquidity: 'maker' | 'taker' | null; order_id: string | null; external: number; ts: number };
 export type OrderRow = { id: string; venue: Venue; sym: string; side: Side; size: number; kind: 'market' | 'limit'; price: number | null; reduce_only: number; source: Source; plan_id: number | null; status: string; error: string | null; created_at: number };
-export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes'] };
+export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes']; status: string | null };
 export type EventRow = { id: number; kind: string; detail: Record<string, unknown>; at: number };
