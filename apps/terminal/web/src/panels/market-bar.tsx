@@ -49,9 +49,17 @@ export function MarketBar({
         <Chevron />
       </button>
       <Seg label="Venue for chart and stats" className="venue-pick" options={VENUES.map((x) => ({ id: x, label: VENUE_NAMES[x] }))} value={venue} onChange={onVenue} />
-      <span className={`lastpx num ${ch === null ? '' : ch >= 0 ? 'up' : 'down'}`} title={`${VENUE_NAMES[venue]} mark price`}>
-        {fmtPrice(v?.mark)}
-      </span>
+      {/* Desktop: the price sits in the bar's row. Phones: the price and its day's move under it, the stats beside. */}
+      <div className="pxline">
+        <span className={`lastpx num ${ch === null ? '' : ch >= 0 ? 'up' : 'down'}`} title={`${VENUE_NAMES[venue]} mark price`}>
+          {fmtPrice(v?.mark)}
+        </span>
+        {v?.mark && v.prevDay ? (
+          <span className={`pxchange num ${ch! >= 0 ? 'up' : 'down'}`} title="Change over 24 hours">
+            {`${v.mark - v.prevDay >= 0 ? '+' : '-'}${Math.abs(v.mark - v.prevDay).toFixed(priceDecimals(v.mark))} (${fmtPct(ch)})`}
+          </span>
+        ) : null}
+      </div>
       <div className="stats">
         <Stat label="Oracle" other={`${otherName} ${fmtPrice(other?.oracle)}`}>
           {fmtPrice(v?.oracle)}
@@ -67,7 +75,14 @@ export function MarketBar({
         <Stat label="Open interest" other={`${otherName} ${fmtCompactUsd(oiUsd(other))}`}>
           {fmtCompactUsd(oiUsd(v))}
         </Stat>
-        <Stat label="Funding / countdown" other={`${otherName} ${fmtFunding(other?.fundingHourly)} per hour. Positive: longs pay shorts.`}>
+        <Stat
+          label={
+            <>
+              Funding<span className="stat-more"> / countdown</span>
+            </>
+          }
+          other={`${otherName} ${fmtFunding(other?.fundingHourly)} per hour. Positive: longs pay shorts.`}
+        >
           <span className={v?.fundingHourly == null ? '' : v.fundingHourly > 0 ? 'down' : 'up'}>{fmtFunding(v?.fundingHourly)}</span>{' '}
           <Countdown />
         </Stat>
@@ -90,7 +105,7 @@ export function MarketBar({
   );
 }
 
-function Stat({ label, other, children }: { label: string; other: string; children: ReactNode }) {
+function Stat({ label, other, children }: { label: ReactNode; other: string; children: ReactNode }) {
   return (
     <div className="stat" title={other}>
       <span>{label}</span>
@@ -106,7 +121,7 @@ function Countdown() {
     return () => clearInterval(t);
   }, []);
   const left = 3_600_000 - (now % 3_600_000); // both venues settle funding on the hour
-  return <span className="dim">{`${String(Math.floor(left / 60_000)).padStart(2, '0')}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, '0')}`}</span>;
+  return <span className="dim countdown">{`${String(Math.floor(left / 60_000)).padStart(2, '0')}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, '0')}`}</span>;
 }
 
 /** Every market on both venues: bid, ask, spread, taker fee, funding, data freshness. */

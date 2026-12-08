@@ -17,11 +17,11 @@ import { RiskPage } from './pages/risk.tsx';
 import { ActivityPage } from './pages/activity.tsx';
 
 const PAGES = [
-  { path: '/', label: 'Trade', page: TradePage },
-  { path: '/agentic', label: 'Agentic', page: AgenticPage },
-  { path: '/venues', label: 'Venues', page: VenuesPage },
-  { path: '/risk', label: 'Risk', page: RiskPage },
-  { path: '/activity', label: 'Activity', page: ActivityPage },
+  { path: '/', label: 'Trade', desc: 'Chart, order book and ticket', page: TradePage },
+  { path: '/agentic', label: 'Agentic', desc: 'Strategies that trade for you', page: AgenticPage },
+  { path: '/venues', label: 'Venues', desc: 'Your Pacifica and Phoenix accounts', page: VenuesPage },
+  { path: '/risk', label: 'Risk', desc: 'Limits and the Kill', page: RiskPage },
+  { path: '/activity', label: 'Activity', desc: 'Orders, fills and routing', page: ActivityPage },
 ];
 
 function Shell() {
@@ -177,6 +177,12 @@ function Shell() {
         <div className="drawer-body">
           <div className="drawer-head">
             <FlumeLogo height={20} />
+            {config && (
+              <span className={`mode-pill is-${config.mode}`}>
+                <i aria-hidden="true" />
+                {MODE_LABEL[config.mode]}
+              </span>
+            )}
             <button type="button" className="drawer-close" aria-label="Close menu" onClick={() => drawer.current?.close()}>
               <CloseIcon />
             </button>
@@ -194,27 +200,40 @@ function Shell() {
                     drawer.current?.close();
                   }}
                 >
-                  <Icon />
-                  {p.label}
+                  <span className="drawer-icon" aria-hidden="true">
+                    <Icon />
+                  </span>
+                  <span className="drawer-text">
+                    <b>{p.label}</b>
+                    <small>{p.desc}</small>
+                  </span>
                 </a>
               );
             })}
           </nav>
-          {account && (
-            <div className="drawer-foot">
-              <div>
-                <span>Equity</span>
+          <div className="drawer-foot">
+            {account && (
+              <div className="drawer-acct">
+                <span>{live ? 'Mainnet account' : 'Paper account'}</span>
                 <b className="num">{fmtUsd(account.equityUsd)}</b>
+                <span className={today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}>
+                  <span className="num">
+                    {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}
+                    {fmtUsd(Math.abs(today))}
+                  </span>{' '}
+                  today (UTC)
+                </span>
               </div>
-              <div>
-                <span>Today (UTC)</span>
-                <b className={`num ${today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}`}>
-                  {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}
-                  {fmtUsd(Math.abs(today))}
-                </b>
-              </div>
+            )}
+            <div className="drawer-feeds">
+              {feeds.map((f) => (
+                <span key={f.venue} className={`feed${f.live ? ' live' : ''}`}>
+                  <i aria-hidden="true" />
+                  {VENUE_NAMES[f.venue]} {f.live ? 'live' : 'stale'}
+                </span>
+              ))}
             </div>
-          )}
+          </div>
         </div>
       </dialog>
 

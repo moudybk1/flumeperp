@@ -274,20 +274,29 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 .nav-drawer[open]::backdrop { background: rgba(10, 13, 18, 0.72); }
 @starting-style { .nav-drawer[open]::backdrop { background: rgba(10, 13, 18, 0); } }
 html:has(.nav-drawer[open]) { overflow: hidden; }
-.drawer-body { display: flex; flex-direction: column; height: 100%; }
-.drawer-head { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--header-h); padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); }
-.drawer-close { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--flume-text-secondary); cursor: pointer; }
-.drawer-nav { display: grid; gap: 2px; padding: 12px 8px; }
-.drawer-nav a { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 14px; border-radius: var(--radius-md); color: var(--flume-text-secondary); font-size: 15px; font-weight: 500; text-decoration: none; transition: background var(--ease-fast), color var(--ease-fast); }
-.drawer-nav a svg { width: 18px; height: 18px; color: var(--flume-text-muted); }
-.drawer-nav a:hover { background: var(--flume-surface-hover); color: var(--flume-text); }
-.drawer-nav a[aria-current='page'] { background: var(--flume-accent-soft); color: var(--flume-text); }
-.drawer-nav a[aria-current='page'] svg { color: var(--flume-accent); }
+.drawer-body { display: flex; flex-direction: column; height: 100%; overflow-y: auto; }
+.drawer-head { display: flex; align-items: center; gap: 10px; flex: none; height: var(--header-h); padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); }
+.drawer-close { display: grid; place-items: center; width: 32px; height: 32px; margin-left: auto; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--flume-text-secondary); cursor: pointer; }
+.drawer-nav { display: grid; gap: 4px; padding: 14px 10px; }
+.drawer-nav a { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border-radius: var(--radius-md); color: var(--flume-text); text-decoration: none; transition: background var(--ease-fast); }
+.drawer-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 10px; background: var(--ground); color: var(--flume-text-secondary); transition: background var(--ease-fast), border-color var(--ease-fast), color var(--ease-fast); }
+.drawer-icon svg { width: 18px; height: 18px; }
+.drawer-text { display: grid; gap: 2px; min-width: 0; }
+.drawer-text b { font-size: 15px; font-weight: 600; }
+.drawer-text small { color: var(--flume-text-muted); font-size: 12px; line-height: 1.35; }
+.drawer-nav a:hover { background: var(--flume-surface-hover); }
+.drawer-nav a:hover .drawer-icon { border-color: var(--line-strong); color: var(--flume-text); }
+.drawer-nav a[aria-current='page'] { background: var(--raised); }
+.drawer-nav a[aria-current='page'] .drawer-icon { border-color: var(--flume-accent-border); background: var(--flume-accent-soft); color: var(--flume-accent); }
 .drawer-nav a:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--flume-accent); }
-.drawer-foot { display: grid; gap: 10px; margin-top: auto; padding: 16px 20px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
-.drawer-foot div { display: flex; align-items: baseline; justify-content: space-between; }
-.drawer-foot span { color: var(--flume-text-muted); font-size: 12px; }
-.drawer-foot b { font-size: 14px; font-weight: 600; }
+.drawer-foot { display: grid; gap: 14px; margin-top: auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.drawer-acct { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--ground); }
+.drawer-acct > span:first-child { color: var(--flume-text-muted); font-size: 12px; }
+.drawer-acct b { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.drawer-acct > span:last-child { color: var(--flume-text-secondary); font-size: 12px; }
+.drawer-acct > span.up { color: var(--flume-ok); }
+.drawer-acct > span.down { color: var(--flume-danger); }
+.drawer-feeds { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0 4px; color: var(--flume-text-muted); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .nav-drawer, .nav-drawer::backdrop { transition: none; } }
 
 .topbar-right { display: flex; align-items: center; gap: 16px; white-space: nowrap; flex: none; }
@@ -755,6 +764,8 @@ a.mode-item:focus-visible { box-shadow: inset 0 0 0 1px var(--flume-accent); }
 .token { display: block; flex: none; border-radius: 50%; }
 .mkt { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
 .lastpx { font-size: 22px; font-weight: 600; flex: none; min-width: 84px; padding-left: 4px; }
+.pxline { display: contents; } /* desktop: the price is one more item in the bar's row */
+.pxchange { display: none; }
 .stats { display: flex; min-width: 0; }
 .stat { display: grid; gap: 2px; padding: 0 20px; border-left: 1px solid var(--line); white-space: nowrap; cursor: default; }
 /* Desktop: the stats that do not fit the bar drop out, least needed first (BTC's widths, with room to spare):
@@ -894,9 +905,24 @@ a.mode-item:focus-visible { box-shadow: inset 0 0 0 1px var(--flume-accent); }
   .page { padding: 16px 12px 96px; }
   .workspace { display: flex; flex-direction: column; padding: 8px; gap: 8px; }
   .workspace > .panel[data-hidden='true'] { display: none; }
-  .marketbar { flex-wrap: wrap; gap: 8px 14px; padding: 10px 12px; }
-  .stats { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 12px; }
-  .stat { padding: 0; border-left: 0; }
+  /* The market header as a phone ticker: picker and venue on top; the price with its day's move under it on the left,
+     the four figures as a tight label · value list on the right. The day's move leaves the list for the pill. */
+  .marketbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px 12px; padding: 12px; }
+  .picker { grid-area: 1 / 1 / 2 / 3; justify-self: start; height: 40px; } /* the top line spans the card: picker left, */
+  .picker b { font-size: 15px; white-space: nowrap; }
+  .venue-pick { grid-area: 1 / 1 / 2 / 3; justify-self: end; } /* venue right, whatever the figures below need */
+  .pxline { grid-area: 2 / 1; display: grid; align-content: center; justify-items: start; gap: 8px; min-width: 0; }
+  .stats { grid-area: 2 / 2; }
+  .lastpx { min-width: 0; padding-left: 2px; font-size: clamp(22px, 6.6vw, 30px); line-height: 1; letter-spacing: -0.02em; } /* BTC's eight digits fit at 360px */
+  .pxchange { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .pxchange.up { background: var(--flume-ok-soft); }
+  .pxchange.down { background: var(--flume-danger-soft); }
+  .stats { display: grid; gap: 5px; min-width: 168px; padding-left: 12px; border-left: 1px solid var(--line); }
+  .stat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0; border-left: 0; }
+  .stat:nth-child(2), .stat-more { display: none; }
+  .stat > span:first-child { font-size: 11px; }
+  .stat > span:last-child { font-size: 12px; text-align: right; }
+  .stat .countdown { margin-left: 4px; }
   .mtabs { display: flex; position: sticky; top: var(--header-h); z-index: 15; height: 44px; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); }
   .mtabs .ptab { flex: 1; justify-content: center; font-size: 14px; }
   .area-chart { height: 62vh; min-height: 380px; }
