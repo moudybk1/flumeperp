@@ -62,14 +62,16 @@ const insight = (sym: string) => {
   return readMarket(feeds, sym, price);
 };
 
-// Venue REST reads (candles, trades) shared by every browser for a few seconds.
-const cache = new Map<string, { at: number; value: Promise<unknown> }>();
+// Venue REST reads (candles, trades) shared by every browser for a few seconds. A failure is kept 5 s (30 s after a
+// 429), so every browser's poll does not ask the venue again at once while it is refusing.
+const cache = new Map<string, { until: number; value: Promise<unknown> }>();
 function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.value as Promise<T>;
+  if (hit && Date.now() < hit.until) return hit.value as Promise<T>;
   const value = load();
-  cache.set(key, { at: Date.now(), value });
-  value.catch(() => cache.delete(key));
+  const entry = { until: Date.now() + ttlMs, value };
+  cache.set(key, entry);
+  value.catch((e: Error) => (entry.until = Date.now() + (/\b429\b/.test(e?.message ?? '') ? 30_000 : 5_000)));
   return value;
 }
 
