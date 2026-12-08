@@ -417,12 +417,24 @@ export class Session {
     const out: OrderRecord[] = [];
     for (const [v, c] of this.clients) {
       if (venue && v !== venue) continue;
-      const pos = c.state()?.positions.find((p) => p.sym === sym);
-      if (!pos || pos.size === 0) continue;
-      try {
-        out.push(await this.order({ sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), reduceOnly: true, venue: v, slippageBps }, source));
-      } catch (e) {
-        out.push({ id: randomUUID(), venue: v, sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+      // A size the visible book cannot take whole within the slippage (Pacifica shows ten levels) goes out in parts:
+      // what fills now, then the rest on the next book, up to four orders. Reduce-only: no part can open the other side.
+      for (let part = 0; part < 4; part++) {
+        const pos = c.state()?.positions.find((p) => p.sym === sym);
+        if (!pos || pos.size === 0) break;
+        const side = pos.size > 0 ? 'sell' : 'buy';
+        const whole = Math.abs(pos.size);
+        const q = route(sym, side, whole, routableBooks(this.allFeeds(), sym, () => true), slippageBps ?? this.settings().slippageBps).quotes.find((x) => x.venue === v);
+        const size = q && !q.complete && q.fillable > 0 ? q.fillable : whole;
+        try {
+          const o = await this.order({ sym, side, size, reduceOnly: true, venue: v, slippageBps }, source);
+          out.push(o);
+          if (o.status === 'rejected' || size === whole) break;
+        } catch (e) {
+          out.push({ id: randomUUID(), venue: v, sym, side, size, type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+          break;
+        }
+        await c.refresh().catch(() => {});
       }
     }
     return out;

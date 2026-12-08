@@ -153,3 +153,18 @@ test('agent size: a governor cut under the minimum only skips the entry; a loss 
   assert.equal(scalpSize({ ...base, lot: 0.2 }).short, 'size', '$15 on a $20 lot is nothing: wait');
 });
 
+test('close: a size the visible book cannot take whole goes out in parts until the position is flat', async () => {
+  const { s } = await open();
+  await s.order({ sym: 'SOL', side: 'buy', size: 2.25, venue: 'pacifica' });
+  const pac = feeds[0]!;
+  const full = pac.book;
+  pac.book = () => ({ bids: [{ price: market.bid, size: 1 }], asks: [{ price: market.ask, size: 1 }], at: Date.now() }); // 1 SOL visible
+  try {
+    const out = await s.close('SOL', 'pacifica');
+    assert.deepEqual(out.map((o) => [o.size, o.status]), [[1, 'filled'], [1, 'filled'], [0.25, 'filled']]);
+    assert.deepEqual(s.clients.get('pacifica')!.state()!.positions, []);
+  } finally {
+    pac.book = full;
+  }
+});
+
