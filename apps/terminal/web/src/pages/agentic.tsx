@@ -43,7 +43,7 @@ function Landing() {
   const shown = [...running, ...plans.filter((p) => p.status === 'done').slice(0, 6)];
   const of = (k: PlanView['kind']) => running.filter((p) => p.kind === k);
   // Only the card the user clicks (or tabs into) is highlighted, and its button turns primary.
-  const [active, setActive] = useState<PlanView['kind'] | null>(null);
+  const [active, setActive] = useState<PlanView['kind'] | null>('agent');
   const pick = (k: PlanView['kind']) => ({ active: active === k, onPick: () => setActive(k) });
   return (
     <div className="page">
@@ -56,15 +56,20 @@ function Landing() {
         <PairStrategy running={of('pair')} {...pick('pair')} />
         <TwapStrategy running={of('twap')} {...pick('twap')} />
       </div>
-      {shown.length > 0 && (
-        <Card title="Your plans" aside={<span className="muted num">{running.length} running</span>}>
+      <Card title="Your plans" aside={<span className="muted num">{running.length} running</span>}>
+        {shown.length > 0 ? (
           <div className="plan-list">
             {shown.map((p) => (
               <PlanCard key={p.id} p={p} />
             ))}
           </div>
-        </Card>
-      )}
+        ) : (
+          <div className="empty-state">
+            <b>No plans yet</b>
+            <span>Set up one of the strategies above. Each plan runs here, next to your manual trades, inside your risk limits.</span>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

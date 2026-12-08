@@ -2,7 +2,7 @@
 // chart and stats follow, its mark price and five stats. The other venue's figure sits in each tooltip.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { fmtBps, fmtCompactUsd, fmtFunding, fmtPct, fmtPrice, priceDecimals, VENUE_NAMES, VENUES, type MarketView, type Venue, type VenueView } from '../api.ts';
-import { Chevron, Market, Seg, TokenIcon } from '../ui.tsx';
+import { Chevron, Explain, Market, Seg, TokenIcon } from '../ui.tsx';
 
 const change = (v?: VenueView) => (v?.mark && v.prevDay ? (v.mark / v.prevDay - 1) * 100 : null);
 const oiUsd = (v?: VenueView) => (v?.openInterest != null && v.mark ? v.openInterest * v.mark : null);
@@ -79,6 +79,10 @@ export function MarketBar({
           label={
             <>
               Funding<span className="stat-more"> / countdown</span>
+              <Explain about="funding">
+                Both venues settle funding every hour, on the hour. Positive: longs pay shorts; negative: shorts pay longs. The
+                rate is per hour, and the countdown runs to the next settlement.
+              </Explain>
             </>
           }
           other={`${otherName} ${fmtFunding(other?.fundingHourly)} per hour. Positive: longs pay shorts.`}
@@ -211,7 +215,7 @@ function MarketsTable({ markets, selected, onPick }: { markets: MarketView[] | n
               <td className="r num">{fmtBps(x.takerFeeBps)}</td>
               <td className={`r num ${x.fundingHourly === null ? '' : x.fundingHourly > 0 ? 'pays' : 'earns'}`}>{fmtFunding(x.fundingHourly)}</td>
               <td className="r">
-                <span className={`flume-badge ${x.live ? 'flume-badge--live' : 'flume-badge--stale'}`}>{x.live ? 'Live' : 'Stale'}</span>
+                {x.live ? <span className="muted">Live</span> : <span className="flume-badge flume-badge--stale">Stale</span>}
               </td>
             </tr>
           ));

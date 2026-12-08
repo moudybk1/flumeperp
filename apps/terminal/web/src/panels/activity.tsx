@@ -40,8 +40,10 @@ export function ActivityPanel({ className }: { className: string }) {
     try {
       const out = await api<OrderRecord[]>('/positions/close', { sym, venue });
       const bad = out.find((o) => o.status === 'rejected');
+      const filled = out.filter((o) => o.fill);
       if (bad) toast(`${VENUE_NAMES[bad.venue!]}: ${bad.error}`, 'bad');
-      else toast(venue ? `Closing on ${VENUE_NAMES[venue]}.` : 'Closing on every venue.');
+      else if (filled.length) toast(`${filled.map((o) => `Closed ${fmtSize(o.fill!.size)} ${sym} on ${VENUE_NAMES[o.venue!]} at ${fmtPrice(o.fill!.price)}`).join(' · ')}.`);
+      else toast(venue ? `Close sent to ${VENUE_NAMES[venue]}.` : 'Close sent to every venue.');
     } catch (e) {
       toast((e as Error).message, 'bad');
     } finally {
@@ -105,7 +107,7 @@ export function ActivityPanel({ className }: { className: string }) {
       />
       <div className="pbody">
         {tab === 'positions' && (
-          <Table className="pos-tbl" head={['Market', 'Venue', 'Side', 'Size', 'Value', 'Entry', 'Mark', 'PnL', 'Managed by', '']} right={[3, 4, 5, 6, 7, 9]} empty={legs.length ? null : 'No open positions.'}>
+          <Table className="pos-tbl" head={['Market', 'Venue', 'Side', 'Size', 'Value', 'Entry', 'Mark', 'PnL', 'Managed by', '']} right={[3, 4, 5, 6, 7, 9]} empty={legs.length ? null : 'No open positions. Orders from the ticket and from your plans show here.'}>
             {legs.map((l) => {
               const managed = l.plans.map((p) => `${KIND[p.kind]} #${p.id}`).join(', ');
               const manual = l.size - l.plans.reduce((n, p) => n + p.size, 0);
@@ -118,8 +120,8 @@ export function ActivityPanel({ className }: { className: string }) {
                 <td className={l.size > 0 ? 'up' : 'down'}>{l.size > 0 ? 'Long' : 'Short'}</td>
                 <td className="r num">{fmtSize(Math.abs(l.size))}</td>
                 <td className="r num">{fmtUsd(l.mark === null ? null : Math.abs(l.size) * l.mark)}</td>
-                <td className="r num">{fmtPrice(l.entryPrice, 1)}</td>
-                <td className="r num">{fmtPrice(l.mark, 1)}</td>
+                <td className="r num">{fmtPrice(l.entryPrice)}</td>
+                <td className="r num">{fmtPrice(l.mark)}</td>
                 <td className={`r num pnl ${l.pnlUsd === null ? '' : l.pnlUsd >= 0 ? 'up' : 'down'}`}>{l.pnlUsd === null ? '—' : `${l.pnlUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(l.pnlUsd))}`}</td>
                 <td>
                   <span className="managed">
@@ -193,7 +195,7 @@ export function ActivityPanel({ className }: { className: string }) {
         )}
         {tab === 'routes' && <RoutesTable routes={routes} />}
         {tab === 'plans' && (
-          <Table head={['#', 'Kind', 'Market', 'Status', 'Progress', 'PnL', '']} right={[4, 5, 6]} empty={running.length ? null : 'Nothing running on the Agentic page.'}>
+          <Table head={['#', 'Kind', 'Market', 'Status', 'Progress', 'PnL', '']} right={[4, 5, 6]} empty={running.length ? null : 'No plans running. Start one on the Agentic page: it trades next to your manual orders.'}>
             {running.map((p) => (
               <tr key={p.id}>
                 <td className="num dim">#{p.id}</td>

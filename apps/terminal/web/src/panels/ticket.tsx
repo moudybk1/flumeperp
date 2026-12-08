@@ -3,7 +3,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { api, ApiError, fmtBps, fmtPrice, fmtSize, fmtUsd, midOfSym, usePoll, VENUE_NAMES, VENUES, type OrderRecord, type Route, type Side, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
-import { confirmAction, LevPicks, Seg, Tabs, VenueDot } from '../ui.tsx';
+import { confirmAction, Explain, LevPicks, Seg, Tabs, VenueDot } from '../ui.tsx';
 
 export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: string; side: Side; onSide: (s: Side) => void; className: string; hidden?: boolean }) {
   const { markets, account, config, me, toast, refresh, go } = useApp();
@@ -160,10 +160,10 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
           </p>
         )}
         <div className="sides" role="group" aria-label="Side">
-          <button type="button" data-side="buy" aria-pressed={side === 'buy'} onClick={() => onSide('buy')}>
+          <button type="button" data-side="buy" aria-pressed={side === 'buy'} onClick={() => onSide('buy')} title="Buy / Long (key B)" aria-keyshortcuts="B">
             Buy / Long
           </button>
-          <button type="button" data-side="sell" aria-pressed={side === 'sell'} onClick={() => onSide('sell')}>
+          <button type="button" data-side="sell" aria-pressed={side === 'sell'} onClick={() => onSide('sell')} title="Sell / Short (key S)" aria-keyshortcuts="S">
             Sell / Short
           </button>
         </div>
@@ -267,7 +267,14 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
 
         <div className="kvs">
           <div className="kv">
-            <span>Route</span>
+            <span>
+              Route
+              <Explain about="the route">
+                <b>Best price</b> sends the order to the venue whose all-in price is lower: the average price your size fills at
+                on its book, plus its taker fee. <b>Saved</b> is how much cheaper that is than the other venue, in bps (1 bps =
+                0.01%).
+              </Explain>
+            </span>
             <span className={target ? 'accent' : ''}>
               {!valid || (type === 'market' && !route)
                 ? '—'

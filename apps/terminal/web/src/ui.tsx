@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useEffect, useId, useRef, useState, type ReactNode, type ToggleEvent } from 'react';
 import { fmtUsd, VENUE_NAMES, VENUE_SHORT, type Account, type PlanView, type Venue } from './api.ts';
 
 export const Chevron = () => (
@@ -94,13 +94,30 @@ export function Tabs<T extends string>({
 }) {
   return (
     <div className="phead">
-      <div role="tablist" aria-label={label} style={{ display: 'flex' }}>
+      <div
+        role="tablist"
+        aria-label={label}
+        style={{ display: 'flex' }}
+        onKeyDown={(e) => {
+          // Arrow keys, Home and End move between the tabs (the selected one holds the Tab stop).
+          const on = tabs.filter((t) => !t.disabled);
+          const i = on.findIndex((t) => t.id === value);
+          const k = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? on.length - 1 : null;
+          if (k === null || !on.length) return;
+          e.preventDefault();
+          const next = on[(k + on.length) % on.length]!;
+          onChange(next.id);
+          e.currentTarget.querySelector<HTMLElement>(`[data-tab="${next.id}"]`)?.focus();
+        }}
+      >
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             role="tab"
             className="ptab"
+            data-tab={t.id}
+            tabIndex={t.id === value ? 0 : -1}
             aria-selected={t.id === value}
             disabled={t.disabled}
             aria-label={t.name}
@@ -352,5 +369,31 @@ export function KillButton({ onClick, disabled }: { onClick: () => void; disable
       </svg>
       <span>Kill</span>
     </button>
+  );
+}
+
+/** A small "i" that opens a short note under it: the explanation a tooltip gave, reachable by tap and keyboard too. */
+export function Explain({ about, children }: { about: string; children: ReactNode }) {
+  const id = useId();
+  const btn = useRef<HTMLButtonElement>(null);
+  function place(e: ToggleEvent<HTMLDivElement>) {
+    const b = btn.current?.getBoundingClientRect();
+    if (e.newState !== 'open' || !b) return;
+    const w = Math.min(300, innerWidth - 16); // the note's CSS width: not laid out yet before it opens
+    e.currentTarget.style.top = `${Math.min(b.bottom + 6, innerHeight - 140)}px`;
+    e.currentTarget.style.left = `${Math.min(Math.max(8, b.left + b.width / 2 - w / 2), innerWidth - w - 8)}px`;
+  }
+  return (
+    <>
+      <button ref={btn} type="button" className="explain" popoverTarget={id} aria-label={`About ${about}`} onClick={(e) => e.stopPropagation()}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.25" />
+          <path d="M8 7.25v4M8 4.75v.5" />
+        </svg>
+      </button>
+      <div id={id} popover="auto" className="explain-pop" role="note" onBeforeToggle={place}>
+        {children}
+      </div>
+    </>
   );
 }

@@ -112,7 +112,7 @@ export function MarketStep({ s, intro, children, next, meaning }: { s: ReturnTyp
       </div>
       <ReadPanel sym={s.sym} read={s.read} price={s.price} meaning={meaning} />
       {children}
-      <div>
+      <div className="wizard-next">
         <button type="button" className="submit cyan narrow" onClick={next}>
           Continue with {s.sym}
         </button>

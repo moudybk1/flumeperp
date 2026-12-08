@@ -25,7 +25,27 @@ export function TradePage() {
     history.replaceState(null, '', `${location.pathname}?m=${sym}`);
   }, [sym, config?.mode]);
 
-  if (!sym) return null; // the config (and its markets) is still loading
+  // Keys: B and S pick the ticket's side, outside fields, dialogs and the chart, and without modifiers.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      if ((e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable="true"], dialog, .vela-host')) return;
+      if (e.key === 'b' || e.key === 'B') setSide('buy');
+      else if (e.key === 's' || e.key === 'S') setSide('sell');
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, []);
+
+  // The config (and its markets) is still loading: the panels' places, shimmering.
+  if (!sym)
+    return (
+      <div className="workspace" aria-busy="true" aria-label="Loading the terminal">
+        {['market', 'chart', 'book', 'ticket', 'bottom'].map((a) => (
+          <div key={a} className={`panel area-${a} loading-panel`} />
+        ))}
+      </div>
+    );
   return (
     <div className="workspace">
       <MarketBar sym={sym} venue={venue} onSym={setSym} onVenue={setVenue} markets={markets} />

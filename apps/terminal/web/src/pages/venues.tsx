@@ -14,7 +14,7 @@ type Builder = { code: string | null; approved: boolean; maxFeeRate: string };
 const STATE_TONE: Record<string, 'ok' | 'warn' | 'bad' | undefined> = { connected: 'ok', not_connected: undefined, error: 'bad', revoked: 'warn' };
 
 export function VenuesPage() {
-  const { config, account, me, bump, toast, refresh } = useApp();
+  const { config, account, me, bump, toast, refresh, go } = useApp();
   const live = config?.mode === 'live';
   const rows = usePoll<VenueRow[]>(me && !me.guest ? '/venues' : null, 15_000, bump);
   const stateOf = (v: Venue) => account?.venues.find((x) => x.venue === v);
@@ -27,11 +27,18 @@ export function VenuesPage() {
       </header>
       {!live && (
         <p className="notice">
-          This server runs in paper mode: real books from both venues, simulated fills, a {fmtUsd(config?.paperBalanceUsd ?? 1000).replace('.00', '')} paper balance on each venue. No keys needed: open
-          Trade or Agentic and start.
+          This server runs in paper mode: real books from both venues, simulated fills, a {fmtUsd(config?.paperBalanceUsd ?? 1000).replace('.00', '')} paper balance on each venue. No keys needed: open{' '}
+          <button type="button" className="link-btn" onClick={() => go('/')}>
+            Trade
+          </button>{' '}
+          or{' '}
+          <button type="button" className="link-btn" onClick={() => go('/agentic')}>
+            Agentic
+          </button>{' '}
+          and start.
         </p>
       )}
-      <div className="grid-2">
+      <div className="grid-2 even">
         {(['pacifica', 'phoenix'] as Venue[]).map((v) => {
           const st = stateOf(v);
           return (

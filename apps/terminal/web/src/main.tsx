@@ -182,7 +182,7 @@ function Shell() {
           {me?.wallet ? (
             <WalletMenu wallet={me.wallet} />
           ) : (
-            <button type="button" className="flume-btn flume-btn--primary signin-btn" onClick={signIn.start} disabled={signIn.busy}>
+            <button type="button" className={`flume-btn${live ? ' flume-btn--primary' : ''} signin-btn`} onClick={signIn.start} disabled={signIn.busy}>
               <WalletIcon />
               {signIn.busy ? 'Check your wallet…' : 'Sign in'}
             </button>
@@ -349,8 +349,8 @@ function Shell() {
             {VENUE_NAMES[f.venue]} {f.live ? 'live' : 'stale'}
           </span>
         ))}
-        <span>{config?.mode === 'live' ? 'Live: real funds on your own venue accounts' : 'Paper trading: simulated fills on the venues’ real books'}</span>
-        {me?.guest && <span>Guest account in this browser</span>}
+        <span className="sb-more">{config?.mode === 'live' ? 'Live: real funds on your own venue accounts' : 'Paper trading: simulated fills on the venues’ real books'}</span>
+        {me?.guest && <span className="sb-more">Guest account in this browser</span>}
         <span className="legal">Trading perps carries risk of loss.</span>
       </footer>
 
