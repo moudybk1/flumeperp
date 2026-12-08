@@ -9,8 +9,8 @@ const Arrow = () => (
   </span>
 );
 
-// Marks what the page describes but the app (apps/terminal) does not do yet
-const Soon = () => <span className="soon">Coming soon</span>;
+// Marks what the terminal does when you run it yourself, but the hosted app (paper mode only) does not offer yet
+const Soon = () => <span className="soon">Hosted: soon</span>;
 
 /** Tag chip + two-line headline. */
 function Head({ chip, a, b, as: Tag = 'h2' }: { chip: string; a: string; b: string; as?: 'h1' | 'h2' }) {
@@ -49,14 +49,12 @@ function Callout({
   title,
   set,
   tags,
-  soon,
   children,
 }: {
   anchor: string;
   title: string;
   set?: string;
   tags: Tag[];
-  soon?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -64,7 +62,6 @@ function Callout({
       <article className="callout" data-callout data-anchor={anchor} data-set={set}>
         <h3>
           <span data-scramble>{title}</span>
-          {soon && <Soon />}
         </h3>
         {children}
       </article>
@@ -201,7 +198,8 @@ export default function Home() {
                 <div className="lede">
                   <p>
                     Every order goes to the cheapest venue after fees. Flume never holds your funds or your
-                    wallet&apos;s key. Paper mode is live; trading on your own accounts is coming soon.
+                    wallet&apos;s key. Paper mode is live at app.eflume.xyz. Live trading on the hosted app is coming
+                    soon; run Flume yourself from GitHub to trade your own accounts today.
                   </p>
                   <a className="btn btn--primary" href={LINKS.app}>
                     Try paper mode <Arrow />
@@ -529,7 +527,10 @@ export default function Home() {
               <h3>
                 Connect your venues <Soon />
               </h3>
-              <p>Trading-only credentials, revocable on Pacifica and on Phoenix.</p>
+              <p>
+                Trading-only credentials, revocable on Pacifica and on Phoenix. Works today when you run Flume
+                yourself.
+              </p>
             </li>
             <li>
               <h3>Route and control</h3>
