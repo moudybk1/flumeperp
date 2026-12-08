@@ -31,6 +31,12 @@ export function ActivityPanel({ className }: { className: string }) {
     }
     refresh();
   }
+  function closeAll() {
+    // The same warning as a single Close, naming every plan that manages one of these positions.
+    const managed = [...new Set(legs.flatMap((l) => l.plans.map((p) => `${KIND[p.kind]} #${p.id}`)))];
+    if (managed.length && !confirm(`${managed.join(', ')} ${managed.length > 1 ? 'manage' : 'manages'} some of these positions. Close all anyway? The plans will see them closed.`)) return;
+    syms.forEach((s) => void close(s));
+  }
 
   return (
     <section className={`panel ${className}`} aria-label="Positions and activity">
@@ -47,7 +53,7 @@ export function ActivityPanel({ className }: { className: string }) {
         onChange={setTab}
         tools={
           tab === 'positions' && syms.length > 0 ? (
-            <button type="button" className="mini-btn" onClick={() => syms.forEach((s) => void close(s))}>
+            <button type="button" className="mini-btn" onClick={closeAll}>
               Close all
             </button>
           ) : tab === 'routes' || tab === 'fills' ? (
@@ -150,8 +156,10 @@ export function ActivityPanel({ className }: { className: string }) {
                 <td>{p.status}</td>
                 <td className="r num">
                   {p.kind === 'agent' ? `${p.state.scalps} scalps` : `${p.state.slicesDone}/${p.input.slices}`}
+                  {p.kind === 'twap' && ` · ${fmtUsd(p.state.sentUsd)} sent`}
                 </td>
-                <td className={`r num ${(p.state.pnlUsd ?? 0) >= 0 ? 'up' : 'down'}`}>{p.kind === 'twap' ? fmtUsd(p.state.sentUsd) : fmtUsd(p.state.pnlUsd)}</td>
+                {/* A TWAP only builds a position: what it sent is progress, not PnL. */}
+                <td className={`r num ${p.kind === 'twap' ? 'dim' : (p.state.pnlUsd ?? 0) >= 0 ? 'up' : 'down'}`}>{p.kind === 'twap' ? '—' : fmtUsd(p.state.pnlUsd)}</td>
                 <td className="r">
                   <button type="button" className="mini-btn" onClick={() => go('/agentic')}>
                     Open
@@ -182,6 +190,7 @@ export function RoutesTable({ routes }: { routes: RouteRow[] }) {
           <td>
             {r.chosen ? VENUE_NAMES[r.chosen] : 'none'}
             {r.pinned && <span className="flume-badge">Named</span>}
+            {r.status === 'rejected' && <span className="flume-badge">Refused</span>}
           </td>
           {VENUES.map((v) => {
             const q = r.quotes.find((x) => x.venue === v);
@@ -191,7 +200,8 @@ export function RoutesTable({ routes }: { routes: RouteRow[] }) {
               </td>
             );
           })}
-          <td className="r num accent">{fmtBps(r.saved_bps, 2)}</td>
+          {/* An order the venue refused traded nothing, so it saved nothing. */}
+          <td className="r num accent">{r.status === 'rejected' ? <span className="muted">—</span> : fmtBps(r.saved_bps, 2)}</td>
         </tr>
       ))}
     </Table>

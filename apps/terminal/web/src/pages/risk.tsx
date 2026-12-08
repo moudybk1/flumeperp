@@ -22,6 +22,9 @@ export function RiskPage() {
   const killed = account?.killed;
 
   async function save() {
+    // A daily limit at or under today's loss Kills at the next check (within seconds): say so first.
+    const limit = Math.min(Number(form.dailyLossUsd), config?.caps.dailyLossUsd ?? Infinity);
+    if (day && day.lossUsd > 0 && !killed && limit <= day.lossUsd && !confirm(`Today's loss is already ${fmtUsd(day.lossUsd)}. A daily limit of ${fmtUsd(limit)} Kills trading within seconds: every order is cancelled and every position closed. Save it anyway?`)) return;
     setBusy(true);
     setError(null);
     try {

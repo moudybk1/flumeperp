@@ -326,3 +326,75 @@ test("the venues' deposit and withdrawal records: sign from the type, only since
     globalThis.fetch = real;
   }
 });
+
+// ── QA group B: venue clients ─────────────────────────────────────────────────
+import { pacificaLive, pacificaPost, pacificaRead } from '../server/venues/pacifica-live.ts';
+import { VenueError } from '../server/venues/types.ts';
+
+/** Answer every Pacifica request from `reply`, keeping the requests made. */
+function stubFetch(reply: (url: string) => [number, unknown]) {
+  const real = globalThis.fetch;
+  const calls: { url: string; body: any }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+    const [status, body] = reply(String(url));
+    return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  return { calls, restore: () => (globalThis.fetch = real) };
+}
+
+test('Pacifica: an order placed outside Flume is cancelled by its order id, a Flume order by its client id', async () => {
+  const f = stubFetch((url) => [200, { success: true, data: url.includes('/orders?') ? [{ order_id: 42, symbol: 'SOL', side: 'bid', initial_amount: '1', price: '90' }, { order_id: 43, client_order_id: 'c-1', symbol: 'SOL', side: 'bid', initial_amount: '1', price: '90' }] : url.includes('/positions?') ? [] : {} }]);
+  try {
+    const c = pacificaLive({ network: 'testnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32).fill(1)), builderCode: null });
+    const s = await c.refresh();
+    assert.deepEqual(s.orders.map((o) => [o.ref, o.external]), [['42', true], ['c-1', false]]);
+    await c.cancel('SOL', '42');
+    assert.equal(f.calls.at(-1)!.body.order_id, 42);
+    assert.equal(f.calls.at(-1)!.body.client_order_id, undefined);
+    await c.cancel('SOL', 'c-1');
+    assert.equal(f.calls.at(-1)!.body.client_order_id, 'c-1');
+  } finally {
+    f.restore();
+  }
+});
+
+test('Pacifica: only a signed request refused for its key revokes it; any other 401/403 is passing', async () => {
+  const code = (p: Promise<unknown>) => p.then(() => 'ok', (e: VenueError) => e.code);
+  let answer: [number, unknown] = [401, { success: false, error: 'Unauthorized' }];
+  const f = stubFetch(() => answer);
+  try {
+    assert.equal(await code(pacificaPost('testnet', '/orders/create', {})), 'unavailable');
+    assert.equal(await code(pacificaRead('testnet', '/account?account=W')), 'unavailable');
+    answer = [403, { success: false, error: 'Forbidden' }];
+    assert.equal(await code(pacificaPost('testnet', '/orders/create', {})), 'unavailable');
+    answer = [400, { success: false, error: 'Verification failed' }];
+    assert.equal(await code(pacificaPost('testnet', '/orders/create', {})), 'revoked');
+    assert.equal(await code(pacificaRead('testnet', '/account?account=W')), 'rejected', 'an unsigned read never revokes the key');
+  } finally {
+    f.restore();
+  }
+});
+
+import { txFee } from '../server/venues/phoenix-live.ts';
+test('Phoenix: the fee budgeted to empty the delegate is 5,000 lamports a signature plus priority on the unit limit', () => {
+  assert.equal(txFee(1, 0), 5_000n);
+  assert.equal(txFee(1, 1_000), 5_400n); // 1,000 µlamports × 400,000 units
+  assert.equal(txFee(2, 1_001), 10_401n); // rounded up
+});
+
+test('paper reduce-only: resting closes fill only what the position holds when they fill; the rest is cancelled', async () => {
+  const book = { bids: [{ price: 99, size: 10 }], asks: [{ price: 101, size: 10 }], at: Date.now() };
+  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), candles: async () => [], trades: async () => [] } as any;
+  const acct = newPaperVenue(1000);
+  const c = paperClient('pacifica', feed, acct, () => {});
+  await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'market', slippageBps: 300, clientId: 'open' });
+  for (let i = 0; i < 5; i++) await c.place({ sym: 'SOL', side: 'sell', size: 1, type: 'limit', price: 102, postOnly: true, reduceOnly: true, slippageBps: 50, clientId: `close${i}` });
+  assert.equal(c.state()!.orders.length, 5);
+  book.bids = [{ price: 103, size: 10 }]; // the book trades through all five
+  await c.connect();
+  await new Promise((r) => setTimeout(r, 600));
+  c.close();
+  assert.deepEqual(acct.positions, [], 'flat, not 4 SOL short');
+  assert.equal(c.state()!.orders.length, 0);
+});

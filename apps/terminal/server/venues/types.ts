@@ -46,6 +46,8 @@ export class VenueError extends Error {
 
 export interface VenueClient {
   readonly venue: Venue;
+  /** bps this account adds to the venue's own fee on each order (Pacifica's builder fee, once approved). */
+  readonly feeBps?: number;
   /** Validate access, load the account, start fill polling. */
   connect(): Promise<AccountState>;
   /** Stop timers. */

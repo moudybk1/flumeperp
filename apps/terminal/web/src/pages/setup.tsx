@@ -324,6 +324,28 @@ export function usePlanLeverage() {
   return { lev, setLev, free, short };
 }
 
+/** What the server checks a plan's orders against, read ahead so the wizard says so before Review. */
+export function usePlanLimits(sym: string, m?: MarketView) {
+  const { account } = useApp();
+  const s = account?.settings;
+  const pos = account?.positions.find((p) => p.sym === sym);
+  const price = midOf(m);
+  return {
+    /** The max per order, less the slippage: an order is valued at its average price, which can pass the mid by that much. */
+    maxOrder: s ? s.maxOrderUsd / (1 + s.slippageBps / 10_000) : null,
+    /** USD left under the max position per market, gross across both venues at mark. */
+    room: s ? Math.max(0, s.maxPositionUsd - (pos ? pos.gross * (pos.mark ?? price ?? 0) : 0)) : null,
+    maxPosition: s?.maxPositionUsd ?? null,
+    /** `usd` floored to the coarser lot of `venues`, as the venues floor each order before their $10 minimum. */
+    onLot: (usd: number, venues: readonly Venue[]) => {
+      const lot = Math.max(0, ...venues.map((v) => m?.venues.find((x) => x.venue === v)?.lot ?? 0));
+      return lot > 0 && price ? Math.floor(usd / price / lot + 1e-9) * lot * price : usd;
+    },
+  };
+}
+/** "$12.00" or "$12.00 ($6.50 on the venue's lot)" when the lot takes some off. */
+export const onLotText = (usd: number, lotted: number) => (lotted < usd - 0.005 ? `${fmtUsd(usd)} (${fmtUsd(lotted)} on the venue's lot)` : fmtUsd(usd));
+
 export const venueOptions = (each: string) => [{ id: 'auto' as const, label: `Best price per ${each}` }, ...VENUES.map((v) => ({ id: v, label: `${VENUE_NAMES[v]} only` }))];
 
 function DayChange({ m }: { m?: MarketView }) {
@@ -354,13 +376,18 @@ export function AgentSetup() {
   const lossN = num(loss);
   const targetN = target.trim() === '' ? 0 : num(target);
   const maxOrder = account?.settings.maxOrderUsd ?? null;
+  const lim = usePlanLimits(sym, m);
+  const lotted = lim.onLot(sizeN, venue === 'auto' ? VENUES : [venue]);
   const { lev, setLev, free, short } = usePlanLeverage();
   // One scalp at a time: its margin must fit on the venue it may trade on (either one, routed).
   const freeUsd = venue === 'auto' ? Math.max(free(['pacifica']) ?? 0, free(['phoenix']) ?? 0) : free([venue]);
   const problems = {
     size: !(sizeN >= 10)
       ? 'At least $10 a scalp.'
-      : maxOrder !== null && sizeN > maxOrder ? `Above your max order of ${fmtUsd(maxOrder)} on the Risk page: the agent's orders would be refused.` : short(sizeN / lev, freeUsd),
+      : lotted < 10 ? `${onLotText(sizeN, lotted)} a scalp is under the venues' $10 minimum order. Raise it.`
+      : lim.maxOrder !== null && sizeN > lim.maxOrder ? `Too close to your max order of ${fmtUsd(maxOrder)} on the Risk page: with slippage the agent's orders would be refused. Keep it under ${fmtUsd(lim.maxOrder)}.`
+      : lim.room !== null && sizeN > lim.room ? `Your max position of ${fmtUsd(lim.maxPosition)} in ${sym} on the Risk page leaves ${fmtUsd(lim.room)}: the agent's orders would be refused.`
+      : short(sizeN / lev, freeUsd),
     loss: !(lossN >= 0.5) ? 'At least $0.50.' : null,
     target: !(targetN >= 0) ? 'Zero or more; empty is off.' : null,
   };

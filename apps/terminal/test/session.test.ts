@@ -251,3 +251,109 @@ test('daily loss: a withdrawal the venue reports is not a loss, and does not Kil
   assert.equal(s.day().lossUsd, 100);
   await until(() => s.settings().killed?.reason === 'daily_loss', 5_000);
 });
+
+// ── QA group B ───────────────────────────────────────────────────────────────
+
+test('Kill: a second one while the first runs is told so', async () => {
+  const { s } = await open();
+  assert.equal(s.killRunning, false);
+  const k = s.kill('manual');
+  assert.equal(s.killRunning, true);
+  await k;
+  assert.equal(s.killRunning, false);
+  s.resume();
+});
+
+test('route preview and orders price this account: venues it cannot trade are not chosen; its builder fee is added', async () => {
+  const { s } = await open();
+  assert.deepEqual(s.books('SOL').map((b) => [b.venue, b.tradable, b.takerFeeBps]), [['pacifica', true, 4], ['phoenix', true, 4]]);
+  const phoenix = s.clients.get('phoenix')!;
+  s.clients.delete('phoenix');
+  (s.clients.get('pacifica') as { feeBps?: number }).feeBps = 2; // an approved builder code
+  assert.deepEqual(s.books('SOL').map((b) => [b.venue, b.tradable, b.takerFeeBps]), [['pacifica', true, 6], ['phoenix', false, 4]]);
+  s.clients.set('phoenix', phoenix);
+  (s.clients.get('pacifica') as { feeBps?: number }).feeBps = 0;
+});
+
+test('TWAP: the $10 minimum counts after the slice is floored to the lot', async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  Object.assign(market, { bid: 129.9, ask: 130.1 }); // Phoenix's 0.1 SOL lot is $13, Pacifica's 0.01 is $1.30
+  try {
+    const twap = { sym: 'SOL', side: 'buy' as const, notionalUsd: 24, slices: 2, durationMin: 60 };
+    assert.throws(() => p.startTwap({ ...twap, venue: 'auto' }), /\$0\.00, under the venues' \$10 minimum/); // $12 is under one 0.1 lot
+    const v = p.startTwap({ ...twap, venue: 'pacifica' }); // $12 → 0.09 SOL = $11.70
+    p.cancel(v.id);
+  } finally {
+    Object.assign(market, { bid: 99.9, ask: 100.1 });
+    p.stop();
+  }
+});
+
+const { scalpSize } = await import('../server/engine/plans.ts');
+
+test('agent size: a governor cut under the minimum only skips the entry; a loss limit too small for one ends the session', () => {
+  const base = { sizeUsd: 15, sizeMult: 1, lossLeftUsd: 100, riskPerUnit: 1, price: 100, lot: 0 };
+  assert.deepEqual(scalpSize(base), { notional: 15, short: null });
+  assert.equal(scalpSize({ ...base, sizeMult: 0.5 }).short, 'size', '$15 at 0.5× is $7.50: wait, do not stop');
+  assert.equal(scalpSize({ ...base, lossLeftUsd: 0.05 }).short, 'loss', 'a stop 1 away with $0.05 left allows $5');
+  assert.deepEqual(scalpSize({ ...base, lot: 0.13 }), { notional: 13, short: null }, '$15 on a $13 lot is one lot');
+  assert.equal(scalpSize({ ...base, lot: 0.2 }).short, 'size', '$15 on a $20 lot is nothing: wait');
+});
+
+test('close: a size the visible book cannot take whole goes out in parts until the position is flat', async () => {
+  const { s } = await open();
+  await s.order({ sym: 'SOL', side: 'buy', size: 2.25, venue: 'pacifica' });
+  const pac = feeds[0]!;
+  const full = pac.book;
+  pac.book = () => ({ bids: [{ price: market.bid, size: 1 }], asks: [{ price: market.ask, size: 1 }], at: Date.now() }); // 1 SOL visible
+  try {
+    const out = await s.close('SOL', 'pacifica');
+    assert.deepEqual(out.map((o) => [o.size, o.status]), [[1, 'filled'], [1, 'filled'], [0.25, 'filled']]);
+    assert.deepEqual(s.clients.get('pacifica')!.state()!.positions, []);
+  } finally {
+    pac.book = full;
+  }
+});
+
+test('pair PnL counts what was closed: after the close it equals what the paper accounts made', async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  const before = s.equity();
+  const v = p.startPair({ sym: 'SOL', longVenue: 'pacifica', shortVenue: 'phoenix', notionalUsd: 120, slices: 1, intervalSec: 2, stopLossUsd: 50, takeProfitUsd: 0 });
+  const plan = () => p.list().find((x) => x.id === v.id)!;
+  await until(() => plan().status === 'open', 10_000);
+  Object.assign(market, { bid: 109.9, ask: 110.1 });
+  try {
+    p.cancel(v.id);
+    await until(() => plan().status === 'done', 20_000);
+    const made = s.equity() - before;
+    assert.ok(made < -0.4, `the pair lost on the spread: ${made}`);
+    assert.ok(Math.abs(plan().state.pnlUsd - made) < 1e-6, `plan ${plan().state.pnlUsd} vs accounts ${made}`);
+  } finally {
+    Object.assign(market, { bid: 99.9, ask: 100.1 });
+    p.stop();
+  }
+});
+
+test('guest sessions: one idle with nothing open is dropped and comes back from the database; a position keeps it', async () => {
+  const { s } = await open();
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  assert.ok(!sessions.evict(0, () => false).includes(s.user.id), 'a position keeps the session');
+  await s.close('SOL');
+  const equity = s.equity();
+  assert.ok(!sessions.evict(0, (x) => x === s).includes(s.user.id), 'a running plan keeps it');
+  assert.ok(sessions.evict(0, () => false).includes(s.user.id));
+  assert.equal(sessions.get(s.user.id), undefined);
+  const back = await sessions.open(s.user);
+  assert.notEqual(back, s);
+  assert.ok(Math.abs(back.equity() - equity) < 1e-9, 'the paper balances come back');
+});
+
+test('route history carries the order status: a route the venue refused is marked rejected', async () => {
+  const { s } = await open();
+  const o = await s.order({ sym: 'SOL', side: 'sell', size: 1, reduceOnly: true, venue: 'pacifica' }); // nothing to reduce
+  assert.equal(o.status, 'rejected');
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  assert.deepEqual((s.history('routes', 10) as { status: string }[]).map((r) => r.status), ['filled', 'rejected']);
+});

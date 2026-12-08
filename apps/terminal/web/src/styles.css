@@ -710,6 +710,7 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 .pop-note { padding: 10px 14px 14px; color: var(--flume-text-muted); font-size: 12px; }
 
 .vela-host { position: relative; z-index: 0; flex: 1; min-height: 0; }
+.chart-down { position: absolute; z-index: 5; top: 52px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); pointer-events: none; }
 
 /* Order book */
 .book { display: flex; flex-direction: column; flex: 1; min-height: 0; }

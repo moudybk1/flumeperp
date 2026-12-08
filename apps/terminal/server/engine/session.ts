@@ -62,8 +62,10 @@ const TICK_MS = config.mode === 'live' ? 5_000 : 3_000;
 export function createSessions(feeds: MarketFeed[]) {
   const sessions = new Map<number, Session>();
   const feed = (v: Venue) => feeds.find((f) => f.venue === v)!;
+  const usedAt = new Map<number, number>();
 
   async function open(user: { id: number; wallet: string }) {
+    usedAt.set(user.id, Date.now());
     let s = sessions.get(user.id);
     if (!s) {
       s = new Session(user, feed);
@@ -73,7 +75,24 @@ export function createSessions(feeds: MarketFeed[]) {
     await s.ready; // a second request that arrives while the venues are still connecting waits for them too
     return s;
   }
-  return { open, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
+  /**
+   * Drop guest sessions unused for `idleMs` that nobody watches and that hold nothing (no plan, position or resting
+   * order), so a public paper server does not tick every past visitor forever. The next request restores one from
+   * the database. Returns the user ids dropped.
+   */
+  function evict(idleMs: number, busy: (s: Session) => boolean) {
+    const out: number[] = [];
+    for (const [uid, s] of sessions) {
+      if (!s.user.wallet.startsWith('guest:') || s.watchers() || Date.now() - (usedAt.get(uid) ?? 0) < idleMs || busy(s)) continue;
+      if (s.venuesView().some((v) => v.positions.length || v.orders.length)) continue;
+      s.stop();
+      sessions.delete(uid);
+      usedAt.delete(uid);
+      out.push(uid);
+    }
+    return out;
+  }
+  return { open, evict, get: (uid: number) => sessions.get(uid), all: () => [...sessions.values()] };
 }
 
 export class Session {
@@ -107,6 +126,10 @@ export class Session {
   stop() {
     clearInterval(this.timer);
     for (const c of this.clients.values()) c.close();
+  }
+  /** A Kill is running now: a second one would return before it is done. */
+  get killRunning() {
+    return this.killing;
   }
 
   /** (Re)build one venue's client: paper always connects; live needs an active stored key. */
@@ -160,6 +183,10 @@ export class Session {
   subscribe(p: Push) {
     this.pushers.add(p);
     return () => this.pushers.delete(p);
+  }
+  /** Open streams on this session. */
+  watchers() {
+    return this.pushers.size;
   }
   push(eventName: string, data: unknown) {
     for (const p of this.pushers) p(eventName, data);
@@ -399,8 +426,18 @@ export class Session {
     return record;
   }
 
+  /** The venues' feeds, each fee raised by what this account adds to it (Pacifica's builder fee, once approved). */
   private allFeeds() {
-    return VENUES.map((v) => this.feed(v));
+    return VENUES.map((v) => {
+      const f = this.feed(v);
+      const extra = this.clients.get(v)?.feeBps ?? 0;
+      if (!extra) return f;
+      return { ...f, fees: (sym: string) => { const x = f.fees(sym); return x && { takerBps: x.takerBps + extra, makerBps: x.makerBps + extra }; } };
+    });
+  }
+  /** The books this account's market orders route on: its own fees, and only venues it can trade on now. */
+  books(sym: string) {
+    return routableBooks(this.allFeeds(), sym, (v, live) => live && this.clients.has(v));
   }
 
   /** Journal a fill once; link it to the Flume order that caused it, else mark it external. */
@@ -424,12 +461,24 @@ export class Session {
     const out: OrderRecord[] = [];
     for (const [v, c] of this.clients) {
       if (venue && v !== venue) continue;
-      const pos = c.state()?.positions.find((p) => p.sym === sym);
-      if (!pos || pos.size === 0) continue;
-      try {
-        out.push(await this.order({ sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), reduceOnly: true, venue: v, slippageBps }, source));
-      } catch (e) {
-        out.push({ id: randomUUID(), venue: v, sym, side: pos.size > 0 ? 'sell' : 'buy', size: Math.abs(pos.size), type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+      // A size the visible book cannot take whole within the slippage (Pacifica shows ten levels) goes out in parts:
+      // what fills now, then the rest on the next book, up to four orders. Reduce-only: no part can open the other side.
+      for (let part = 0; part < 4; part++) {
+        const pos = c.state()?.positions.find((p) => p.sym === sym);
+        if (!pos || pos.size === 0) break;
+        const side = pos.size > 0 ? 'sell' : 'buy';
+        const whole = Math.abs(pos.size);
+        const q = route(sym, side, whole, routableBooks(this.allFeeds(), sym, () => true), slippageBps ?? this.settings().slippageBps).quotes.find((x) => x.venue === v);
+        const size = q && !q.complete && q.fillable > 0 ? q.fillable : whole;
+        try {
+          const o = await this.order({ sym, side, size, reduceOnly: true, venue: v, slippageBps }, source);
+          out.push(o);
+          if (o.status === 'rejected' || size === whole) break;
+        } catch (e) {
+          out.push({ id: randomUUID(), venue: v, sym, side, size, type: 'market', price: null, status: 'rejected', ref: null, error: (e as Error).message });
+          break;
+        }
+        await c.refresh().catch(() => {});
       }
     }
     return out;
@@ -607,7 +656,8 @@ export class Session {
     if (kind === 'orders') return all('select * from orders where user_id = ? order by created_at desc limit ?', uid, limit);
     if (kind === 'fills') return all('select * from fills where user_id = ? order by ts desc limit ?', uid, limit);
     if (kind === 'routes') {
-      return all<{ quotes: string }>('select * from routes where user_id = ? order by id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
+      // With the order's status: a route the venue then refused saved nothing.
+      return all<{ quotes: string }>('select r.*, o.status from routes r left join orders o on o.route_id = r.id where r.user_id = ? order by r.id desc limit ?', uid, limit).map((r) => ({ ...r, quotes: JSON.parse(r.quotes) }));
     }
     return all<{ detail: string }>('select * from events where user_id = ? order by id desc limit ?', uid, limit).map((e) => ({ ...e, detail: JSON.parse(e.detail) }));
   }
@@ -627,5 +677,5 @@ export const STALE_BOOK_MS = STALE_MS;
 export type Account = ReturnType<Session['account']>;
 export type FillRow = { id: string; venue: Venue; sym: string; side: Side; size: number; price: number; fee: number; liquidity: 'maker' | 'taker' | null; order_id: string | null; external: number; ts: number };
 export type OrderRow = { id: string; venue: Venue; sym: string; side: Side; size: number; kind: 'market' | 'limit'; price: number | null; reduce_only: number; source: Source; plan_id: number | null; status: string; error: string | null; created_at: number };
-export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes'] };
+export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes']; status: string | null };
 export type EventRow = { id: number; kind: string; detail: Record<string, unknown>; at: number };

@@ -24,7 +24,11 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   const amount = Number(value);
   const valid = value.trim() !== '' && Number.isFinite(amount) && amount > 0;
   const usd = !valid ? 0 : unit === 'usd' ? amount : ref ? amount * ref : 0;
-  const limitPx = Number(price) || pacMid || 0;
+  // An empty price is Pacifica's mid (shown as the placeholder). A typed one that is not a number above zero (150,5 ·
+  // 0 · 150.5.3) is an error: it never falls back to the mid, which would also size the order.
+  const priceN = Number(price);
+  const priceBad = price.trim() !== '' && !(Number.isFinite(priceN) && priceN > 0);
+  const limitPx = price.trim() === '' ? pacMid || 0 : priceBad ? 0 : priceN;
 
   const route = usePoll<Route>(
     valid && type === 'market' ? `/route?sym=${sym}&side=${side}&${unit === 'usd' ? `usd=${amount}` : `size=${amount}`}&slippageBps=${account?.settings.slippageBps ?? 50}` : null,
@@ -46,7 +50,16 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
     const t = setTimeout(() => api('/settings', { leverage: lev }).catch((e: Error) => (toast(e.message, 'bad'), setLev(null))), 350);
     return () => clearTimeout(t);
   }, [lev, saved, toast]);
-  const maxUsd = Math.max(0, freeUsd ?? 0) * leverage;
+  // The % slider stops where the gate would: free margin at this leverage, the max per order (less the slippage, since
+  // an order is valued at its average price), and the room under the max position, gross across both venues. An order
+  // against the target venue's leg closes that leg first.
+  const settings = account?.settings;
+  const legs = account?.positions.find((p) => p.sym === sym)?.legs ?? [];
+  const gross = legs.reduce((n, l) => n + Math.abs(l.size) * (l.mark ?? l.entryPrice), 0);
+  const against = legs.find((l) => l.venue === target && (side === 'buy' ? l.size < 0 : l.size > 0));
+  const room = settings ? settings.maxPositionUsd - gross + (against ? 2 * Math.abs(against.size) * (against.mark ?? against.entryPrice) : 0) : Infinity;
+  const maxOrder = settings ? settings.maxOrderUsd / (1 + settings.slippageBps / 10_000) : Infinity;
+  const maxUsd = Math.max(0, Math.min(Math.max(0, freeUsd ?? 0) * leverage, maxOrder, room));
   const position = account?.positions.find((p) => p.sym === sym)?.net ?? 0;
   const killed = account?.killed;
 
@@ -85,7 +98,12 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
       );
       refresh();
     } catch (e) {
-      setError(e instanceof ApiError ? e : new ApiError('The order did not go out. Try again.'));
+      if (e instanceof ApiError) setError(e);
+      else {
+        // No answer is not a refusal: the order may have reached the venue. Never invite a second one blind.
+        setError(new ApiError('No answer from the server, so the order may have gone out. Check Open orders and Positions before you send it again.'));
+        refresh();
+      }
     } finally {
       setBusy(false);
     }
@@ -194,12 +212,19 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
         </div>
 
         {type === 'limit' && (
-          <div className="size-box" data-invalid={error?.field === 'price'}>
-            <label htmlFor="price">Price</label>
-            <input id="price" inputMode="decimal" autoComplete="off" placeholder={fmtPrice(pacMid)} value={price} onChange={(e) => setPrice(e.target.value)} />
-            <button type="button" className="unit-btn" onClick={() => setPrice(pacMid ? String(+pacMid.toFixed(4)) : '')} title="Use Pacifica's mid">
-              Mid
-            </button>
+          <div>
+            <div className="size-box" data-invalid={error?.field === 'price' || priceBad}>
+              <label htmlFor="price">Price</label>
+              <input id="price" inputMode="decimal" autoComplete="off" placeholder={fmtPrice(pacMid)} value={price} onChange={(e) => setPrice(e.target.value)} aria-invalid={priceBad} aria-describedby={priceBad ? 'price-error' : undefined} />
+              <button type="button" className="unit-btn" onClick={() => setPrice(pacMid ? String(+pacMid.toFixed(4)) : '')} title="Use Pacifica's mid">
+                Mid
+              </button>
+            </div>
+            {priceBad && (
+              <p className="error" id="price-error">
+                Enter a price above zero, with a dot for decimals (150.5).
+              </p>
+            )}
           </div>
         )}
 
@@ -234,7 +259,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
           </label>
         </div>
 
-        <button type="button" className={`submit ${side}`} disabled={busy || !valid || (!!killed && !reduceOnly)} onClick={send}>
+        <button type="button" className={`submit ${side}`} disabled={busy || !valid || (type === 'limit' && !(limitPx > 0)) || (!!killed && !reduceOnly)} onClick={send}>
           {busy ? 'Sending…' : `${type === 'limit' ? 'Place limit ' : ''}${side === 'buy' ? 'Buy' : 'Sell'} ${sym}`}
         </button>
         {error && (
