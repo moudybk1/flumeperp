@@ -506,6 +506,8 @@ export class Session {
     run("update orders set status = 'cancelled', updated_at = ? where user_id = ? and venue = ? and status = 'resting'", Date.now(), this.user.id, v);
   }
   resume() {
+    // A Kill still closing would set the stop again when it finishes.
+    if (this.killing) throw new RiskError('The Kill is still closing positions. Resume once it is done.');
     // Resuming over the limit would only be Killed again on the next tick.
     const d = this.day();
     if (d.lossUsd >= d.limitUsd) {

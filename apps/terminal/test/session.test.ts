@@ -166,7 +166,7 @@ test('daily loss: a zero equity read is no reading; Resume over the limit is ref
   Object.assign(market, { bid: 89.9, ask: 90.1 }); // about 10 USD down
   s.saveSettings({ dailyLossUsd: 5 });
   await tick();
-  await until(() => s.settings().killed?.reason === 'daily_loss' && !s.clients.get('pacifica')!.state()!.positions.length, 5_000);
+  await until(() => s.settings().killed?.reason === 'daily_loss' && !(s as unknown as { killing: boolean }).killing, 5_000);
   Object.assign(market, { bid: 99.9, ask: 100.1 });
   assert.throws(() => s.resume(), /Raise the limit to resume/);
   assert.ok(s.settings().killed);
