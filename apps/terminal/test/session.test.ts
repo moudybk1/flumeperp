@@ -116,3 +116,29 @@ test('Kill: a second one while the first runs is told so', async () => {
   s.resume();
 });
 
+test('route preview and orders price this account: venues it cannot trade are not chosen; its builder fee is added', async () => {
+  const { s } = await open();
+  assert.deepEqual(s.books('SOL').map((b) => [b.venue, b.tradable, b.takerFeeBps]), [['pacifica', true, 4], ['phoenix', true, 4]]);
+  const phoenix = s.clients.get('phoenix')!;
+  s.clients.delete('phoenix');
+  (s.clients.get('pacifica') as { feeBps?: number }).feeBps = 2; // an approved builder code
+  assert.deepEqual(s.books('SOL').map((b) => [b.venue, b.tradable, b.takerFeeBps]), [['pacifica', true, 6], ['phoenix', false, 4]]);
+  s.clients.set('phoenix', phoenix);
+  (s.clients.get('pacifica') as { feeBps?: number }).feeBps = 0;
+});
+
+test('TWAP: the $10 minimum counts after the slice is floored to the lot', async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  Object.assign(market, { bid: 129.9, ask: 130.1 }); // Phoenix's 0.1 SOL lot is $13, Pacifica's 0.01 is $1.30
+  try {
+    const twap = { sym: 'SOL', side: 'buy' as const, notionalUsd: 24, slices: 2, durationMin: 60 };
+    assert.throws(() => p.startTwap({ ...twap, venue: 'auto' }), /\$0\.00, under the venues' \$10 minimum/); // $12 is under one 0.1 lot
+    const v = p.startTwap({ ...twap, venue: 'pacifica' }); // $12 → 0.09 SOL = $11.70
+    p.cancel(v.id);
+  } finally {
+    Object.assign(market, { bid: 99.9, ask: 100.1 });
+    p.stop();
+  }
+});
+

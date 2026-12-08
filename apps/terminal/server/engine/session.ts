@@ -382,8 +382,18 @@ export class Session {
     return record;
   }
 
+  /** The venues' feeds, each fee raised by what this account adds to it (Pacifica's builder fee, once approved). */
   private allFeeds() {
-    return VENUES.map((v) => this.feed(v));
+    return VENUES.map((v) => {
+      const f = this.feed(v);
+      const extra = this.clients.get(v)?.feeBps ?? 0;
+      if (!extra) return f;
+      return { ...f, fees: (sym: string) => { const x = f.fees(sym); return x && { takerBps: x.takerBps + extra, makerBps: x.makerBps + extra }; } };
+    });
+  }
+  /** The books this account's market orders route on: its own fees, and only venues it can trade on now. */
+  books(sym: string) {
+    return routableBooks(this.allFeeds(), sym, (v, live) => live && this.clients.has(v));
   }
 
   /** Journal a fill once; link it to the Flume order that caused it, else mark it external. */

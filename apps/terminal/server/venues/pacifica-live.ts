@@ -91,6 +91,8 @@ export type PacificaOptions = {
   wallet: string; // the account (main wallet)
   agent: Keypair; // signs every order
   builderCode: string | null; // only once the wallet approved it
+  builderFeeBps?: number; // what the builder code adds to each order
+  mid?: (sym: string) => number | null; // values a market order against Pacifica's minimum
   fillsSince?: number; // read fills from here (ms); default: now
 };
 
@@ -168,6 +170,7 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
 
   return {
     venue,
+    feeBps: o.builderCode ? (o.builderFeeBps ?? 0) : 0,
     async connect() {
       const s = await refresh(); // 404 Account not found → no_account
       // Fills only: the session refreshes the account on its own tick, and asking twice ran past Pacifica's rate limit.
@@ -188,6 +191,11 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       if (!info) throw new VenueError('rejected', `Pacifica does not list ${r.sym}.`);
       const amount = onStep(r.size, info.lot, 'floor');
       if (Number(amount) <= 0) throw new VenueError('rejected', `The size is below Pacifica's lot of ${info.lot} ${r.sym}.`);
+      // Pacifica's minimum counts after the floor to its lot. Closes always go out.
+      const px = r.price ?? o.mid?.(r.sym);
+      if (!r.reduceOnly && px && Number(amount) * px < info.minUsd) {
+        throw new VenueError('rejected', `$${(Number(amount) * px).toFixed(2)} after rounding to Pacifica's lot of ${info.lot} ${r.sym} is under its $${info.minUsd} minimum order.`);
+      }
       if (!r.reduceOnly && r.leverage && leverageSet.get(r.sym) !== r.leverage) {
         try {
           await post('/account/leverage', 'update_leverage', { symbol: r.sym, leverage: Math.min(r.leverage, info.maxLeverage) });

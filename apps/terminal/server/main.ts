@@ -261,7 +261,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     let size = q.get('size') ? numberOf(q.get('size'), 'size', 0, 1e12) : null;
     if (size === null && q.get('usd')) size = sizeForUsd(feeds, sym, numberOf(q.get('usd'), 'usd', 1, 10_000_000));
     if (size === null) throw invalid('Give size or usd.', 'usd');
-    return json(res, 200, route(sym, side, size, routableBooks(feeds, sym, () => true), slippageBps)); // hypothetical: every venue tradable
+    // Signed in: the venues this account can trade on now, at its own fees. Otherwise hypothetical: every venue tradable.
+    const who = identify(tokenOf(req));
+    const s = who && sessions.get(who.uid);
+    return json(res, 200, route(sym, side, size, s ? s.books(sym) : routableBooks(feeds, sym, () => true), slippageBps));
   }
   if (key === 'GET /api/candles') {
     const sym = symOf(q.get('sym'));

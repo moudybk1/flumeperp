@@ -79,6 +79,8 @@ const push = <T,>(list: T[], x: T) => [...list, x].slice(-10);
 /** Pacifica's minimum order, the larger of the two venues': a slice under it is refused there. */
 export const MIN_SLICE_USD = 10;
 const sliceTooSmall = (usd: number) => new RiskError(`Each slice would be $${usd.toFixed(2)}, under the venues' $${MIN_SLICE_USD} minimum order. Use fewer slices or a bigger size.`, 'slices');
+/** USD floored to a whole number of `lot` base units at `price`, as the venues floor an order's size. */
+const onLot = (usd: number, price: number, lot: number) => (lot > 0 && price > 0 ? Math.floor(usd / price / lot + 1e-9) * lot * price : usd);
 
 /** Plans for one session: start, cancel, run every second, follow the session's fills. */
 export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
@@ -556,7 +558,10 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
 
     startTwap(input: TwapInput) {
       if (s.settings().killed) throw new RiskError('Trading is stopped (Kill). Resume it on the Risk page first.');
-      if (input.notionalUsd / input.slices < MIN_SLICE_USD) throw sliceTooSmall(input.notionalUsd / input.slices);
+      // The venues floor each slice to their lot: the minimum counts after that (the coarser lot when routed).
+      const lot = Math.max(0, ...(input.venue === 'auto' ? VENUES : [input.venue]).map((v) => feed(v).lot(input.sym) ?? 0));
+      const slice = onLot(input.notionalUsd / input.slices, refMid(input.sym) ?? 0, lot);
+      if (slice < MIN_SLICE_USD) throw sliceTooSmall(slice);
       const everyMs = input.slices > 1 ? (input.durationMin * 60_000) / (input.slices - 1) : 0;
       const state: TwapState = { slicesDone: 0, sentUsd: 0, filled: 0, cost: 0, errors: [], everyMs, nextAt: Date.now(), failures: 0 };
       return insert('twap', input.sym, input, state);

@@ -60,7 +60,7 @@ export const live = {
       if (v === 'pacifica') {
         const ok = await isBuilderApproved(user.wallet);
         approved.set(user.id, ok);
-        return pacificaLive({ network: config.pacificaNetwork, wallet: user.wallet, agent: keypairFromSeed(secret.subarray(0, 32)), builderCode: ok ? config.pacificaBuilderCode : null, fillsSince });
+        return pacificaLive({ network: config.pacificaNetwork, wallet: user.wallet, agent: keypairFromSeed(secret.subarray(0, 32)), builderCode: ok ? config.pacificaBuilderCode : null, builderFeeBps: config.pacificaBuilderFeeBps, mid: (sym) => midOf(feedOf('pacifica'), sym), fillsSince });
       }
       return phoenixLive({
         wallet: user.wallet,
