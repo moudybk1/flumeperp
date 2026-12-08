@@ -67,8 +67,8 @@ export function VenuesPage() {
                     {v === 'pacifica' ? (
                       <ol className="steps-list">
                         <li>Deposit on Pacifica with your wallet.</li>
-                        <li>Create an agent key on Pacifica and paste it here. Flume refuses your wallet&apos;s own key.</li>
-                        <li>Flume checks it with a signed test request, then seals it. You can delete the agent key on Pacifica at any time.</li>
+                        <li>Flume makes a trading key and your wallet signs one message binding it to your Pacifica account.</li>
+                        <li>The agent can trade but not withdraw. Flume checks it with a signed test request, then seals it. You can revoke it on Pacifica at any time.</li>
                       </ol>
                     ) : (
                       <ol className="steps-list">
@@ -98,6 +98,7 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
   const { me } = useApp();
   const w = useFlumeWallet();
   const [secret, setSecret] = useState('');
+  const [paste, setPaste] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const builder = usePoll<Builder>('/venues/pacifica/builder', 60_000);
@@ -114,6 +115,21 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
       onDone();
     } catch (e) {
       setError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  /** Flume makes the agent key; the wallet signs Pacifica's bind_agent_wallet message for it. */
+  async function bindAgent() {
+    setBusy(true);
+    try {
+      const { message } = await api<{ message: string }>('/venues/pacifica/agent/message', {});
+      const sig = await w.signMessage(new TextEncoder().encode(message), me!.wallet);
+      await api('/venues/pacifica/agent/submit', { signature: b58(sig) });
+      toast('Pacifica connected.');
+      onDone();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
     } finally {
       setBusy(false);
     }
@@ -157,16 +173,10 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
     <div className="stack">
       <ol className="steps-list">
         <li>Deposit on Pacifica with this wallet.</li>
-        <li>
-          Create an agent key at{' '}
-          <a href="https://app.pacifica.fi/apikey" target="_blank" rel="noreferrer">
-            app.pacifica.fi/apikey
-          </a>
-          .
-        </li>
-        <li>Paste the agent&apos;s private key here. Flume checks it with a signed test request, then seals it.</li>
+        <li>Press Create agent key: Flume makes a trading key and your wallet signs one message binding it to your Pacifica account.</li>
+        <li>The agent can trade but not withdraw. Flume checks it with a signed test request, then seals it.</li>
       </ol>
-      {row?.key ? (
+      {row?.key && (
         <div className="kv-block">
           <div className="kv">
             <span>Agent key</span>
@@ -178,14 +188,26 @@ function PacificaConnect({ row, onDone, toast }: { row?: VenueRow; onDone: () =>
             Remove key
           </button>
         </div>
-      ) : (
+      )}
+      {row?.key?.status !== 'active' && (
         <>
-          <Field label="Agent private key" error={error} hint="Never paste your wallet's own key: Flume refuses it.">
-            <input className="input num" type="password" autoComplete="off" spellCheck={false} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Base58 or [byte array]" />
-          </Field>
-          <button type="button" className="submit cyan" disabled={busy || !secret.trim()} onClick={save}>
-            {busy ? 'Checking with Pacifica…' : 'Validate and save'}
+          <button type="button" className="submit cyan" disabled={busy} onClick={bindAgent}>
+            {busy ? 'Check your wallet…' : 'Create agent key'}
           </button>
+          {paste ? (
+            <>
+              <Field label="Agent private key" error={error} hint="An agent key made at app.pacifica.fi/apikey for this wallet. Never paste your wallet's own key: Flume refuses it.">
+                <input className="input num" type="password" autoComplete="off" spellCheck={false} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Base58 or [byte array]" />
+              </Field>
+              <button type="button" className="mini-btn" disabled={busy || !secret.trim()} onClick={save}>
+                {busy ? 'Checking with Pacifica…' : 'Validate and save'}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="mini-btn" onClick={() => setPaste(true)}>
+              Paste a key made on Pacifica instead
+            </button>
+          )}
         </>
       )}
       {builder?.code && (

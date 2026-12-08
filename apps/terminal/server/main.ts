@@ -507,6 +507,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       if (p.hasRunning()) throw new HttpError(409, 'plans_running', 'A plan is still running on the Agentic page. Stop it first.');
       return json(res, 200, await live.removePacificaKey(s));
     }
+    if (key === 'POST /api/venues/pacifica/agent/message') return json(res, 200, live.agentMessage(s));
+    if (key === 'POST /api/venues/pacifica/agent/submit') return json(res, 200, await live.agentSubmit(s, (await readJson(req)).signature));
     if (key === 'POST /api/venues/pacifica/builder/message') return json(res, 200, live.builderMessage(s));
     if (key === 'POST /api/venues/pacifica/builder/submit') return json(res, 200, await live.builderSubmit(s, (await readJson(req)).signature));
     if (key === 'POST /api/venues/phoenix/delegate') {

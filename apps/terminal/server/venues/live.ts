@@ -1,4 +1,5 @@
-// Venue connections for live mode (05-API §A.11): the Pacifica agent key and builder approval, the
+// Venue connections for live mode (05-API §A.11): the Pacifica agent key (made here and bound by a wallet-signed
+// message, or pasted) and builder approval, the
 // Phoenix delegate (appointed and revoked by a wallet-signed transaction Flume builds and checks
 // instruction by instruction), and the factory that turns a stored, sealed key into a live venue client.
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -40,11 +41,37 @@ let feedOf: (v: Venue) => MarketFeed = () => {
 };
 const approved = new Map<number, boolean>(); // Pacifica builder approval, per user, as last read
 const builderPending = new Map<number, { message: string; data: { builder_code: string; max_fee_rate: string }; timestamp: number }>();
+const agentPending = new Map<number, { message: string; timestamp: number; seed: Uint8Array; agent: string }>();
 const delegationPending = new Map<number, { purpose: 'delegate' | 'revoke'; messageBytes: Uint8Array; delegate: string; expires: number }>();
 const maxFeeRate = () => (config.pacificaBuilderFeeBps / 10_000).toString();
 // The approval's signed expiry_window: Pacifica's default, the one window its docs show working. Flume takes the
 // signature back for 5 s less, so a late one is refused here with a clear message instead of by Pacifica.
 const BUILDER_WINDOW_MS = 30_000;
+
+/** A base58 signature by the signed-in wallet over `message`, or a LiveError. */
+function walletSigned(s: Session, message: string, signature: unknown): asserts signature is string {
+  if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,88}$/.test(signature)) throw new LiveError(400, 'bad_signature', 'The signature is not readable.');
+  if (!verifyEd25519(new TextEncoder().encode(message), b58decode(signature), b58decode(s.user.wallet))) throw new LiveError(401, 'bad_signature', 'The signature does not match the wallet.');
+}
+
+/** Check the agent with a signed test request, then seal its 32-byte seed and connect Pacifica. */
+async function adoptAgent(s: Session, seed: Uint8Array) {
+  const kp = keypairFromSeed(seed);
+  try {
+    await probeAgent({ network: config.pacificaNetwork, wallet: s.user.wallet, agent: kp, builderCode: null });
+    await pacificaRead(config.pacificaNetwork, `/account?account=${s.user.wallet}`);
+  } catch (e) {
+    const v = e as VenueError;
+    event(s.user.id, 'venue_key_refused', { venue: 'pacifica', reason: v.message });
+    if (v.code === 'no_account') throw new LiveError(400, 'no_account', `No Pacifica account for ${s.user.wallet}. Deposit on Pacifica first.`);
+    if (v.code === 'unavailable' || v.code === 'rate_limited') throw new LiveError(503, 'unavailable', v.message);
+    throw new LiveError(400, 'bad_key', v.message.startsWith('Pacifica refused') ? v.message : `Pacifica refused the agent key: ${v.message}`);
+  }
+  storeKey(s.user.id, 'pacifica', s.user.wallet, kp.address, seed, 'active');
+  event(s.user.id, 'venue_key_added', { venue: 'pacifica', pubkey: kp.address });
+  await s.connectVenue('pacifica');
+  return { venue: 'pacifica', pubkey: kp.address, status: s.venueState.get('pacifica') };
+}
 
 async function isBuilderApproved(wallet: string) {
   if (!config.pacificaBuilderCode) return false;
@@ -93,20 +120,35 @@ export const live = {
       throw new LiveError(400, 'bad_key', 'That key is damaged: it is not a 32- or 64-byte Solana secret, or its halves do not match.');
     }
     if (kp.address === s.user.wallet) throw new LiveError(400, 'main_key', "That is your wallet's own key. Flume refuses it: create an agent key on Pacifica instead.");
+    return adoptAgent(s, keypairSeed(secret));
+  },
+
+  /** A fresh agent key, made here and never shown, and the bind_agent_wallet message the wallet signs for it (25 s). */
+  agentMessage(s: Session) {
+    const seed = new Uint8Array(randomBytes(32));
+    const agent = keypairFromSeed(seed).address;
+    const timestamp = Date.now();
+    const message = signedMessage('bind_agent_wallet', { agent_wallet: agent }, timestamp, BUILDER_WINDOW_MS);
+    agentPending.set(s.user.id, { message, timestamp, seed, agent });
+    return { message, agent };
+  },
+
+  /** Bind the agent to the signed-in wallet's Pacifica account with the wallet's signature, then adopt it. */
+  async agentSubmit(s: Session, signature: unknown) {
+    const p = agentPending.get(s.user.id);
+    if (!p || Date.now() - p.timestamp > BUILDER_WINDOW_MS - 5_000) throw new LiveError(400, 'expired', 'That request expired: sign within 25 seconds. Try again.');
+    agentPending.delete(s.user.id);
+    walletSigned(s, p.message, signature);
     try {
-      await probeAgent({ network: config.pacificaNetwork, wallet: s.user.wallet, agent: kp, builderCode: null });
-      await pacificaRead(config.pacificaNetwork, `/account?account=${s.user.wallet}`);
+      await pacificaPost(config.pacificaNetwork, '/agent/bind', { account: s.user.wallet, signature, timestamp: p.timestamp, expiry_window: BUILDER_WINDOW_MS, agent_wallet: p.agent });
     } catch (e) {
       const v = e as VenueError;
       event(s.user.id, 'venue_key_refused', { venue: 'pacifica', reason: v.message });
-      if (v.code === 'no_account') throw new LiveError(400, 'no_account', `No Pacifica account for ${s.user.wallet}. Deposit on Pacifica first.`);
-      if (v.code === 'unavailable') throw new LiveError(503, 'unavailable', v.message);
-      throw new LiveError(400, 'bad_key', v.message.startsWith('Pacifica refused') ? v.message : `Pacifica refused the agent key: ${v.message}`);
+      if (v.code === 'no_account' || /first deposit/i.test(v.message)) throw new LiveError(400, 'no_account', `No Pacifica account for ${s.user.wallet}. Deposit on Pacifica first.`);
+      throw new LiveError(v.code === 'unavailable' || v.code === 'rate_limited' ? 503 : 400, 'rejected', `Pacifica did not bind the agent: ${v.message}`);
     }
-    storeKey(s.user.id, 'pacifica', s.user.wallet, kp.address, keypairSeed(secret), 'active');
-    event(s.user.id, 'venue_key_added', { venue: 'pacifica', pubkey: kp.address });
-    await s.connectVenue('pacifica');
-    return { venue: 'pacifica', pubkey: kp.address, status: s.venueState.get('pacifica') };
+    event(s.user.id, 'agent_bound', { venue: 'pacifica', agent: p.agent });
+    return adoptAgent(s, p.seed);
   },
 
   async removePacificaKey(s: Session) {
@@ -136,9 +178,7 @@ export const live = {
     const p = builderPending.get(s.user.id);
     if (!p || Date.now() - p.timestamp > BUILDER_WINDOW_MS - 5_000) throw new LiveError(400, 'expired', 'That approval expired: sign within 25 seconds. Try again.');
     builderPending.delete(s.user.id);
-    if (typeof signature !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,88}$/.test(signature)) throw new LiveError(400, 'bad_signature', 'The signature is not readable.');
-    const sig = b58decode(signature);
-    if (!verifyEd25519(new TextEncoder().encode(p.message), sig, b58decode(s.user.wallet))) throw new LiveError(401, 'bad_signature', 'The signature does not match the wallet.');
+    walletSigned(s, p.message, signature);
     try {
       await pacificaPost(config.pacificaNetwork, '/account/builder_codes/approve', { account: s.user.wallet, agent_wallet: null, signature, timestamp: p.timestamp, expiry_window: BUILDER_WINDOW_MS, ...p.data });
     } catch (e) {
