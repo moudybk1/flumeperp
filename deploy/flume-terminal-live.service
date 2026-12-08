@@ -1,0 +1,33 @@
+[Unit]
+Description=Flume terminal, mainnet
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=flume
+WorkingDirectory=/srv/flume/apps/terminal
+Environment=NODE_ENV=production
+# The mainnet twin of flume-terminal.service: same checkout and data directory (its database is flume-live.sqlite),
+# its own port and address. These win over both env files.
+Environment=FLUME_MODE=live
+Environment=HOST=127.0.0.1
+Environment=PORT=8789
+Environment=PUBLIC_ORIGIN=https://mainnet.eflume.xyz
+Environment=SWITCH_URL=https://app.eflume.xyz
+Environment=DATA_DIR=/var/lib/flume
+StateDirectory=flume
+StateDirectoryMode=0700
+# .env holds what both servers share (model and Nansen keys); .env.live (chmod 600) adds ALLOW_REAL_FUNDS=yes,
+# its own FLUME_MASTER_KEY and SESSION_SECRET, the RPC URL and the caps. A later file wins over an earlier one.
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning --env-file-if-exists=.env --env-file-if-exists=.env.live server/main.ts
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

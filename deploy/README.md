@@ -64,6 +64,40 @@ The files are set for eflume.xyz. Another domain goes in the Caddyfile, `PUBLIC_
    To copy them off the server, `sudo apt install rclone`, run `sudo -u flume -H rclone config` for your
    storage, and put the remote in the cron line: `0 * * * * flume REMOTE=b2:flume-backups /srv/flume/deploy/backup.sh`.
 
+## The mainnet server
+
+A second terminal in live mode runs from the same checkout on `127.0.0.1:8789` at `mainnet.eflume.xyz`, and the
+Paper / Mainnet toggle in each terminal's top bar links to the other one (`SWITCH_URL` in both units). It keeps
+`flume-live.sqlite` in the same `/var/lib/flume`, so the hourly backup covers it.
+
+1. DNS: an `A` record for `mainnet` pointing at the server.
+
+2. Its own settings in `apps/terminal/.env.live` (chmod 600, owned by flume). It reads `.env` first, so the model
+   and Nansen keys are shared, then this file:
+
+   ```bash
+   ALLOW_REAL_FUNDS=yes
+   FLUME_MASTER_KEY=   # openssl rand -base64 32; keep a copy: without it the stored venue keys cannot be opened
+   SESSION_SECRET=     # openssl rand -base64 48
+   SOLANA_RPC_URL=     # a paid RPC (Helius, QuickNode, …): Phoenix orders and delegate setup go through it
+   CAP_ORDER_USD=25
+   CAP_POSITION_USD=50
+   CAP_DAILY_LOSS_USD=10
+   ```
+
+   Leave `ALLOWED_WALLETS` empty for an open server, or list wallets to keep it private.
+
+3. Start it, then route it:
+
+   ```bash
+   sudo cp /srv/flume/deploy/flume-terminal-live.service /srv/flume/deploy/flume-terminal.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now flume-terminal-live && sudo systemctl restart flume-terminal
+   sudo cp /srv/flume/deploy/Caddyfile /etc/caddy/conf.d/flume.caddy
+   sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+   ```
+
+The steps under Every deploy restart it with the others.
+
 ## Every deploy
 
 ```bash
@@ -71,7 +105,7 @@ cd /srv/flume
 sudo -u flume -H git pull --ff-only
 sudo -u flume -H npm ci --prefix apps/terminal && sudo -u flume -H npm run build:web --prefix apps/terminal
 sudo -u flume -H npm ci --prefix apps/website && sudo -u flume -H npm run build --prefix apps/website
-sudo systemctl restart flume-terminal flume-website
+sudo systemctl restart flume-terminal flume-terminal-live flume-website
 ```
 
 The website is down while `next build` runs (it clears `.next`), about a minute. A terminal restart drops
