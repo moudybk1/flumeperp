@@ -134,7 +134,14 @@ function MarketsTable({ markets, selected, onPick }: { markets: MarketView[] | n
           const bestAsk = asks.length > 1 ? Math.min(...asks) : null;
           return m.venues.map((x, i) => (
             <tr key={m.sym + x.venue} className={i === 0 ? 'first' : ''} aria-selected={m.sym === selected} onClick={() => onPick(m.sym)}>
-              <td>{i === 0 ? <Market sym={m.sym} strong /> : ''}</td>
+              <td>
+                {/* The keyboard's way in: Enter or Space clicks the button, and the click reaches the row's onPick. */}
+                {i === 0 && (
+                  <button type="button" className="row-pick" aria-pressed={m.sym === selected}>
+                    <Market sym={m.sym} strong />
+                  </button>
+                )}
+              </td>
               <td>{VENUE_NAMES[x.venue]}</td>
               <td className={`r num${x.bestBid === bestBid ? ' best' : ''}`}>{fmtPrice(x.bestBid)}</td>
               <td className={`r num${x.bestAsk === bestAsk ? ' best' : ''}`}>{fmtPrice(x.bestAsk)}</td>

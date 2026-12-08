@@ -161,7 +161,7 @@ export const MarketSeg = ({ syms, value, onChange }: { syms: string[]; value: st
 );
 
 /** The venue as a small mark: filled dot = Pacifica, ring = Phoenix. */
-export const VenueDot = ({ venue }: { venue: Venue }) => <i className={`vdot ${venue}`} title={VENUE_NAMES[venue]} aria-label={VENUE_NAMES[venue]} />;
+export const VenueDot = ({ venue }: { venue: Venue }) => <i className={`vdot ${venue}`} role="img" title={VENUE_NAMES[venue]} aria-label={VENUE_NAMES[venue]} />;
 
 /** A titled card; `aside` sits right of the title. */
 export function Card({ title, aside, children, className = '' }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
