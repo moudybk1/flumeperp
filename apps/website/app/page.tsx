@@ -83,12 +83,12 @@ const STEPS = [
   {
     tag: 'Connect',
     title: 'Link both venues',
-    text: 'On Pacifica, Flume trades with an agent key you create there; you can delete it on Pacifica at any time. On Phoenix, your wallet names a trading delegate, and Phoenix keeps withdrawals with your wallet.',
+    text: 'On Pacifica, Flume makes a trading key and your wallet signs one message binding it to your account; it can trade but not withdraw, and you can revoke it on Pacifica at any time. On Phoenix, your wallet names a trading delegate, and Phoenix keeps withdrawals with your wallet.',
   },
   {
     tag: 'Route',
     title: 'Send one order',
-    text: 'Flume prices it on both books, fees included, and routes it to the cheapest venue. The Activity page keeps both quotes and the bps saved.',
+    text: 'Flume prices a market order on both books, fees included, and routes it to the cheaper venue, or to the one you name. The Activity page keeps both quotes and the bps saved.',
   },
   {
     tag: 'Control',
@@ -213,7 +213,7 @@ export default function Home() {
                 <Head as="h1" chip="Multi-venue terminal" a="One terminal" b="for Solana perps" />
                 <div className="lede">
                   <p>
-                    Every order goes to the cheapest venue after fees. Flume never holds your funds or your
+                    Every market order goes to the cheapest venue after fees. Flume never holds your funds or your
                     wallet&apos;s key. Try it on paper against the live books, or trade your own Pacifica and Phoenix
                     accounts on mainnet.
                   </p>
@@ -241,12 +241,12 @@ export default function Home() {
                   tags={[
                     [A, 'Venue A', 'All-in 142.4169'],
                     [B, 'Venue B · cheaper', 'All-in 142.3998', 'tag--on'],
-                    [ME, 'Your order', 'Buy SOL · 5,000 USD', 'tag--below'],
+                    [ME, 'Your order', 'Buy SOL · 250 USD', 'tag--below'],
                   ]}
                 >
                   <p>
-                    Every order is priced on both books with taker fees, then sent to the cheaper venue. Each decision
-                    is stored with both venues&apos; all-in quotes.
+                    Every market order is priced on both books with taker fees, then sent to the cheaper venue. Each
+                    decision is stored with both venues&apos; all-in quotes. Limit orders rest on Pacifica as post-only.
                   </p>
                   <small>Illustrative prices.</small>
                 </Callout>
@@ -322,8 +322,8 @@ export default function Home() {
                   ]}
                 >
                   <p>
-                    Every order, cheapest venue, after fees. Routing decisions keep both venues&apos; all-in prices and
-                    the bps saved for every order.
+                    Every market order, cheapest venue, after fees. Routing decisions keep both venues&apos; all-in
+                    prices and the bps saved.
                   </p>
                   <small>Every record is on the terminal&apos;s Activity page.</small>
                 </Callout>
@@ -353,7 +353,8 @@ export default function Home() {
                   ]}
                 >
                   <p>
-                    One limit. One Kill. Both venues. A warning at 70% of your daily loss limit, Kill at 100%.
+                    One limit. One Kill. Both venues. A warning at 70% of your daily loss limit, Kill at 100%. Kill
+                    also fires if a venue holding your position stops sending prices.
                   </p>
                 </Callout>
                 <Callout
@@ -432,7 +433,7 @@ export default function Home() {
                 <p className="route-order">
                   <span>SOL</span>
                   <span>Buy</span>
-                  <span className="num">5,000 USD</span>
+                  <span className="num">250 USD</span>
                 </p>
                 <dl>
                   <div>
@@ -552,7 +553,7 @@ export default function Home() {
             </li>
             <li>
               <h3>Route and control</h3>
-              <p>Every order to the cheaper venue, and one Kill for both.</p>
+              <p>Every market order to the cheaper venue, and one Kill for both.</p>
             </li>
           </ol>
         </section>
@@ -563,7 +564,7 @@ export default function Home() {
           <div className="footer-brand">
             <FlumeLogo theme="light" height={32} />
             <p>
-              Flume prices every order on Pacifica and Phoenix and routes it to the cheaper venue. It never holds your
+              Flume prices every market order on Pacifica and Phoenix and routes it to the cheaper venue. It never holds your
               funds or your wallet&apos;s key. Trading perps carries risk of loss.
             </p>
           </div>
