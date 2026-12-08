@@ -1,4 +1,4 @@
-/* Flume terminal styles. Tokens and core primitives: flume-brand-identity/04-design-system/flume-tokens.css (copied below; the terminal's own fonts replace the brand's Inter and JetBrains Mono). */
+/* Flume terminal styles. The brand tokens come first and match the website's (apps/website/app/globals.css); the terminal uses its own fonts. */
 :root {
   /* 1. Core 3 Brand Colors */
   --flume-obsidian: #0A0D12;
@@ -25,7 +25,7 @@
   --flume-accent-soft: rgba(0, 212, 255, 0.12);
   --flume-accent-border: rgba(0, 212, 255, 0.35);
 
-  /* 5. Trading & Risk Semantics (Always paired with explicit text labels per NFR-9) */
+  /* 5. Trading and risk colours: always paired with a text label, never colour alone */
   --flume-ok: #16C784;
   --flume-ok-soft: rgba(22, 199, 132, 0.12);
   --flume-ok-border: rgba(22, 199, 132, 0.35);
@@ -59,7 +59,7 @@
   --ease-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Base Reset & Accessibility (NFR-9) */
+/* Base reset and accessibility */
 *, *::before, *::after { box-sizing: border-box; }
 
 html, body {
@@ -195,7 +195,7 @@ td[data-num],
   gap: 12px;
 }
 
-/* Responsive Tables (Usable down to 360px per NFR-10) */
+/* Responsive tables, usable down to 360px wide */
 .flume-table-wrap {
   width: 100%;
   overflow-x: auto;

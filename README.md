@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="flume-brand-identity/02-logos/svg/flume-logo-horizontal-dark.svg">
-    <img alt="Flume" src="flume-brand-identity/02-logos/svg/flume-logo-horizontal-light.svg" width="300">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logos/flume-logo-horizontal-dark.svg">
+    <img alt="Flume" src="docs/brand/logos/flume-logo-horizontal-light.svg" width="300">
   </picture>
 </p>
 
@@ -148,8 +148,7 @@ the user's wallet appoints Flume as a trading delegate while withdrawals stay wi
 | `apps/terminal/web` | The React app, bundled with esbuild |
 | `apps/terminal/test` | Engine tests, run with Node's built-in test runner |
 | `apps/website` | The marketing site |
-| `Flume-Docs` | Product docs, from the blueprint and PRD to security, database and infrastructure |
-| `flume-brand-identity` | Brand book, logos, favicons, design tokens and social images |
+| `docs` | Screenshots, logos and social images |
 
 ## Disclaimer
 
