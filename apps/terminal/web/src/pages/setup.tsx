@@ -58,8 +58,15 @@ export function useStart(path: string, done: string) {
 }
 
 // ── The shared steps ─────────────────────────────────────────────────────────
+/** Live with nobody signed in: live has no guests, so a plan cannot start. */
+const useSignedOut = () => {
+  const { config, me } = useApp();
+  return config?.mode === 'live' && me !== null && !me.wallet;
+};
+
 export function Wizard({ title, steps, current, reachable, onStep, children }: { title: string; steps: string[]; current: number; reachable: number; onStep: (i: number) => void; children: ReactNode }) {
   const { go } = useApp();
+  const signedOut = useSignedOut();
   return (
     <div className="wizard">
       <nav className="wizard-steps" aria-label={`${title} steps`}>
@@ -78,7 +85,10 @@ export function Wizard({ title, steps, current, reachable, onStep, children }: {
           ← All strategies
         </button>
       </nav>
-      <div className="wizard-body">{children}</div>
+      <div className="wizard-body">
+        {signedOut && <p className="notice">Sign in with your wallet first (top right): a plan trades your own venue accounts.</p>}
+        {children}
+      </div>
     </div>
   );
 }
@@ -152,6 +162,7 @@ export function SettingsStep(p: { title: string; intro: ReactNode; aside: ReactN
 
 export function ReviewStep({ intro, rows, run, label, onStart, onEdit }: { intro: ReactNode; rows: [string, ReactNode][]; run: ReturnType<typeof useStart>; label: string; onStart: () => void; onEdit: () => void }) {
   const { account } = useApp();
+  const signedOut = useSignedOut();
   return (
     <>
       <Heading title="Review and Start">{intro}</Heading>
@@ -170,7 +181,7 @@ export function ReviewStep({ intro, rows, run, label, onStart, onEdit }: { intro
         </p>
       )}
       <div className="review-actions">
-        <button type="button" className="submit cyan narrow" disabled={run.busy || !!account?.killed} onClick={onStart}>
+        <button type="button" className="submit cyan narrow" disabled={run.busy || signedOut || !!account?.killed} onClick={onStart}>
           {run.busy ? 'Starting…' : label}
         </button>
         <button type="button" className="mini-btn" disabled={run.busy} onClick={onEdit}>

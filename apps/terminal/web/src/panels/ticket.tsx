@@ -6,7 +6,7 @@ import { useApp } from '../store.tsx';
 import { Seg, Tabs, VenueDot } from '../ui.tsx';
 
 export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: string; side: Side; onSide: (s: Side) => void; className: string; hidden?: boolean }) {
-  const { markets, account, config, toast, refresh, go } = useApp();
+  const { markets, account, config, me, toast, refresh, go } = useApp();
   const [type, setType] = useState<'market' | 'limit'>('market');
   const [venue, setVenue] = useState<Venue | 'auto'>('auto');
   const [unit, setUnit] = useState<'usd' | 'coin'>('usd');
@@ -99,6 +99,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   const fee = type === 'limit' ? usd * 1.5e-4 : q?.avgPrice ? q.fillable * q.avgPrice * (q.takerFeeBps / 10_000) : null;
   const day = account?.day;
   const lossPct = day && day.limitUsd ? Math.min(100, (day.lossUsd / day.limitUsd) * 100) : 0;
+  const signedOut = config?.mode === 'live' && me !== null && !me.wallet; // live has no guests: nothing works before sign-in
   const notConnected = config?.mode === 'live' && connected.length === 0;
 
   return (
@@ -121,7 +122,9 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
             </button>
           </p>
         )}
-        {notConnected && (
+        {signedOut ? (
+          <p className="notice">Sign in with your wallet first (top right), then connect Pacifica and Phoenix on the Venues page.</p>
+        ) : notConnected && (
           <p className="notice">
             Connect Pacifica and Phoenix on the{' '}
             <button type="button" className="link-btn" onClick={() => go('/venues')}>
@@ -244,7 +247,7 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
           </label>
         </div>
 
-        <button type="button" className={`submit ${side}`} disabled={busy || !valid || (!!killed && !reduceOnly)} onClick={send}>
+        <button type="button" className={`submit ${side}`} disabled={busy || !valid || signedOut || (!!killed && !reduceOnly)} onClick={send}>
           {busy ? 'Sending…' : `${type === 'limit' ? 'Place limit ' : ''}${side === 'buy' ? 'Buy' : 'Sell'} ${sym}`}
         </button>
         {error && (

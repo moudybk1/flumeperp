@@ -6,7 +6,7 @@ import { useApp } from '../store.tsx';
 import { Card, Field } from '../ui.tsx';
 
 export function RiskPage() {
-  const { account, config, toast, setAccount } = useApp();
+  const { account, config, me, toast, setAccount } = useApp();
   const s = account?.settings;
   const [form, setForm] = useState({ maxOrderUsd: '', maxPositionUsd: '', dailyLossUsd: '', leverage: '', slippageBps: '' });
   const [error, setError] = useState<ApiError | null>(null);
@@ -52,12 +52,24 @@ export function RiskPage() {
     }
   }
 
+  const head = (
+    <header className="page-head">
+      <h1>Risk</h1>
+      <p>One set of limits and one Kill for both venues. Every opening order clears the gate; closing orders are never blocked.</p>
+    </header>
+  );
+  // Live has no guests: the limits and the Kill belong to a signed-in wallet.
+  if (config?.mode === 'live' && me !== null && !me.wallet) {
+    return (
+      <div className="page">
+        {head}
+        <p className="notice">Sign in with your wallet first (top right) to see and set your limits.</p>
+      </div>
+    );
+  }
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Risk</h1>
-        <p>One set of limits and one Kill for both venues. Every opening order clears the gate; closing orders are never blocked.</p>
-      </header>
+      {head}
       {killed && (
         <Card className="card-bad" title="Trading is stopped">
           <div className="row between">
