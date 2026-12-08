@@ -44,10 +44,18 @@ function Shell() {
 
   // The other mode runs on its own server. Paper to live is the move that can cost money: confirm it first.
   const switchUrl = config?.switchUrl;
+  const [leaving, setLeaving] = useState(false); // the thumb slides across while the other server loads
+  useEffect(() => {
+    const back = (e: PageTransitionEvent) => e.persisted && setLeaving(false); // restored from the back-forward cache
+    addEventListener('pageshow', back);
+    return () => removeEventListener('pageshow', back);
+  }, []);
   function switchMode(e: MouseEvent<HTMLAnchorElement>) {
     if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) return e.preventDefault();
     e.currentTarget.href = new URL(location.pathname + location.search, switchUrl!).href; // same page and market over there
+    setLeaving(true);
   }
+  const shown = leaving ? (live ? 'paper' : 'live') : config?.mode;
 
   const [killing, setKilling] = useState(false);
   async function kill() {
@@ -77,25 +85,31 @@ function Shell() {
           ))}
         </nav>
         <div className="topbar-right">
-          {config && (
-            // Paper and mainnet run on their own servers: the mode not shown here is a link to the other one.
-            <div className={switchUrl ? 'mode-toggle' : undefined} role="group" aria-label="Trading mode">
-              {(['paper', 'live'] as const).map((m) =>
-                m === config.mode ? (
-                  <span key={m} className={`mode-pill is-${m}`} aria-current="true" title={m === 'live' ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
-                    <i aria-hidden="true" />
-                    {MODE_LABEL[m]}
-                  </span>
-                ) : (
-                  switchUrl && (
-                    <a key={m} className="mode-opt" href={switchUrl} onClick={switchMode} title={m === 'live' ? 'Switch to mainnet: real funds' : 'Switch to paper trading'}>
+          {config &&
+            (switchUrl ? (
+              // Paper and mainnet run on their own servers: the mode not shown here is a link to the other one.
+              <div className={`mode-toggle on-${shown}`} role="group" aria-label="Trading mode">
+                <span className="mode-thumb" aria-hidden="true" />
+                {(['paper', 'live'] as const).map((m) =>
+                  m === config.mode ? (
+                    <span key={m} className={`mode-opt is-${m}`} aria-current="true" title={m === 'live' ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
+                      <i aria-hidden="true" />
+                      {MODE_LABEL[m]}
+                    </span>
+                  ) : (
+                    <a key={m} className={`mode-opt is-${m}`} href={switchUrl} onClick={switchMode} title={m === 'live' ? 'Switch to mainnet: real funds' : 'Switch to paper trading'}>
+                      <i aria-hidden="true" />
                       {MODE_LABEL[m]}
                     </a>
-                  )
-                ),
-              )}
-            </div>
-          )}
+                  ),
+                )}
+              </div>
+            ) : (
+              <span className={`mode-pill is-${config.mode}`} title={live ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
+                <i aria-hidden="true" />
+                {MODE_LABEL[config.mode]}
+              </span>
+            ))}
           {account && (
             <>
               <span className="topbar-stat">
