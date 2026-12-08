@@ -20,6 +20,9 @@ It starts in paper mode, which reads both venues' live order books and simulates
 try all of it without keys or funds. Live mode trades from your own venue accounts, and Flume never
 takes custody of the money.
 
+The hosted terminals run at [app.eflume.xyz](https://app.eflume.xyz) in paper mode and
+[mainnet.eflume.xyz](https://mainnet.eflume.xyz) in live mode, and the site is at [eflume.xyz](https://eflume.xyz).
+
 ![The Flume trade screen with SOL-PERP open](docs/images/trade.png)
 
 ## Features
@@ -106,6 +109,8 @@ default to SOL, BTC and ETH.
 | `npm test` | Runs the engine tests |
 | `npm run typecheck` | Type-checks the server and the web app |
 | `npm run smoke` | Runs read-only checks against both venues before any order |
+| `npm run replay` | Replays Agentic Trade's rules on past venue candles and reports each scalp after fees |
+| `npm run strategies` | Replays candidate entry and exit rules for Agentic Trade the same way |
 
 The marketing site in `apps/website` is a separate Next.js app with its own [README](apps/website/README.md).
 
@@ -135,8 +140,9 @@ Live mode starts only when `FLUME_MODE=live` and `ALLOW_REAL_FUNDS=yes` are both
 `FLUME_MASTER_KEY` of 32 random bytes in base64 and a `SESSION_SECRET`. People sign in by signing a
 message with their Solana wallet, which sends no transaction.
 
-On Pacifica, Flume trades through an agent key the user creates there and keeps it encrypted with
-AES-256-GCM under the master key, and the user can delete that key on Pacifica at any time. On Phoenix,
+On Pacifica, Flume makes an agent key on the server, the user's wallet signs one message binding it to
+their account, and Flume keeps it encrypted with AES-256-GCM under the master key; the user can revoke it on
+Pacifica at any time, and pasting a key made on Pacifica still works. On Phoenix,
 the user's wallet appoints Flume as a trading delegate while withdrawals stay with the wallet.
 `.env.example` documents every setting.
 
@@ -147,7 +153,9 @@ the user's wallet appoints Flume as a trading delegate while withdrawals stay wi
 | `apps/terminal/server` | HTTP API, event stream, router, risk checks, plans, the agent and the venue clients |
 | `apps/terminal/web` | The React app, bundled with esbuild |
 | `apps/terminal/test` | Engine tests, run with Node's built-in test runner |
+| `apps/terminal/scripts` | The smoke check and the replays behind Agentic Trade's rules |
 | `apps/website` | The marketing site |
+| `deploy` | systemd units, Caddy config and backups for one server, with a [guide](deploy/README.md) |
 | `docs` | Screenshots, logos and social images |
 
 ## Disclaimer
