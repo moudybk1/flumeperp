@@ -281,19 +281,20 @@ test('a non-numeric operator cap stops the server at startup (QA #8)', () => {
   assert.match(r.stderr, /CAP_ORDER_USD must be a plain number, got "1,000"/);
 });
 
-test("the venues' deposit and withdrawal records: sign from the type, only since the day's first reading (QA #5)", async () => {
+test("the venues' deposit and withdrawal records, shaped as mainnet answers them, only since the day's first reading (QA #5)", async () => {
   const { pacificaLive } = await import('../server/venues/pacifica-live.ts');
   const { phoenixLive } = await import('../server/venues/phoenix-live.ts');
   const since = Date.parse('2026-12-08T09:00:00Z');
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19) + 'Z';
   const pages: Record<string, unknown> = {
-    // Pacifica, newest first. The deposit_release only moves the deposit above; the old deposit is before `since`.
+    // Pacifica, newest first, amounts signed. A deposit of 120 over the cap: 20 into the balance, 100 pending until
+    // its deposit_release. The old deposit is before `since`.
     [`balance/history?account=W&start_time=${since}&limit=100`]: {
       success: true,
       data: [
-        { event_type: 'withdraw', amount: '300', created_at: since + 5_000 },
-        { event_type: 'deposit_release', amount: '100', created_at: since + 3_100 },
-        { event_type: 'deposit', amount: '100', created_at: since + 3_000 },
+        { event_type: 'withdraw', amount: '-300', balance: '0', pending_balance: '0', created_at: since + 5_000 },
+        { event_type: 'deposit_release', amount: '100', balance: '300', pending_balance: '0', created_at: since + 3_100 },
+        { event_type: 'deposit', amount: '20', balance: '200', pending_balance: '100', created_at: since + 3_000 },
       ],
       has_more: true,
       next_cursor: 'c2',
@@ -318,7 +319,7 @@ test("the venues' deposit and withdrawal records: sign from the type, only since
   }) as typeof fetch;
   try {
     const pac = pacificaLive({ network: 'mainnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32)), builderCode: null });
-    assert.equal(await pac.transfers!(since), -300 + 100 - 50);
+    assert.equal(await pac.transfers!(since), -300 + 100 + 20 - 50);
     assert.equal(asked.length, 2, 'stops at the first page older than since');
     const phx = phoenixLive({ wallet: 'W', delegateSecret: new Uint8Array(64), feePayerSecret: null, mid: () => null, markets: [] });
     assert.equal(await phx.transfers!(since), -200 + 50);
