@@ -11,19 +11,22 @@
   <img alt="Node.js 22.18 or later" src="https://img.shields.io/badge/node-%E2%89%A522.18-brightgreen.svg">
 </p>
 
+<p align="center">
+  <a href="https://app.eflume.xyz"><b>Try it in paper mode</b></a> ·
+  <a href="https://mainnet.eflume.xyz">Mainnet terminal</a> ·
+  <a href="https://eflume.xyz">Website</a>
+</p>
+
 Flume is a trading terminal for perpetual futures on Pacifica and Phoenix, the two order-book perp
 venues on Solana. It quotes every market order on both books with the taker fee included and sends it
 to whichever fills it cheaper, and it runs automated strategies from the same accounts while you trade
 by hand.
 
 It starts in paper mode, which reads both venues' live order books and simulates the fills, so you can
-try all of it without keys or funds. Live mode trades from your own venue accounts, and Flume never
-takes custody of the money.
+try all of it without a wallet, keys or funds. Live mode trades from your own venue accounts, and Flume
+never takes custody of the money.
 
-The hosted terminals run at [app.eflume.xyz](https://app.eflume.xyz) in paper mode and
-[mainnet.eflume.xyz](https://mainnet.eflume.xyz) in live mode, and the site is at [eflume.xyz](https://eflume.xyz).
-
-![The Flume trade screen with SOL-PERP open](docs/images/trade.png)
+![The trade screen: SOL-PERP with both venues' books merged, three positions on two venues, and the ticket routing to Pacifica](docs/images/trade.png)
 
 ## Features
 
@@ -32,9 +35,14 @@ The hosted terminals run at [app.eflume.xyz](https://app.eflume.xyz) in paper mo
 - Market orders go to the venue with the better all-in price after fees, or to the venue you pick when
   you want one leg of a hedge.
 - Limit orders rest on Pacifica as post-only.
-- The order book shows both venues merged or one at a time, beside the chart, recent trades and a log
-  of every routing decision with what it saved.
+- The order book shows both venues merged or one at a time. When the two books cross, it says where
+  to buy and where to sell.
+- Every routing decision is kept with both venues' all-in prices and the bps it saved, and the top bar
+  adds the savings up in dollars.
 - Leverage for manual orders is set from the order ticket, anywhere from 1x to 20x.
+- On a phone, the trade screen splits into Chart, Book and Trade tabs, with Buy and Sell kept in reach.
+
+![The Activity page: six routing decisions, each with both venues' all-in prices and the bps saved](docs/images/activity.png)
 
 ### Agentic strategies
 
@@ -57,8 +65,8 @@ from live rates, the pair collects the funding gap, and a single stop loss close
 cheaper venue at the moment it goes out.
 
 <p>
-  <img alt="The Agentic page with live data for each strategy" src="docs/images/agentic.png" width="49%">
-  <img alt="The market read step of the Agentic Trade setup" src="docs/images/market-read.png" width="49%">
+  <img alt="The Agentic page: the D1 and H4 trend gate, the AI read with Nansen smart money, funding gaps and TWAP costs" src="docs/images/agentic.png" width="49%">
+  <img alt="The Market Read step of the Agentic Trade setup: trends, smart money, the AI read and nearby levels" src="docs/images/market-read.png" width="49%">
 </p>
 
 ### Risk controls
@@ -66,6 +74,10 @@ cheaper venue at the moment it goes out.
 Every opening order passes a check against your limits for order size, position size per market, daily
 loss and slippage, and the operator's caps bound what those limits can be. The Kill button cancels
 every order and closes every position on both venues, and it stops any plan that is running.
+
+The Kill also fires on its own: at 100% of the daily loss limit, after a warning at 70%, and when a
+venue where you hold a position stops sending prices for about 45 seconds. Until every position is
+closed, it tries again every 15 seconds.
 
 ## Architecture
 
