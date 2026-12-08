@@ -229,19 +229,12 @@ export default function Motion() {
         const px = (t: number) => Math.round(st.start + ((st.end - st.start) * t) / END); // where a stop sits on the page
         const pos = { y: 0 };
         let glide: gsap.core.Tween | undefined;
-        let wheelAt = 0;
-        let wheelSize = 0;
-        const onWheel = (e: WheelEvent) => {
+        // One move to the next stop, down or up. `fresh` is false for the tail of a gesture already handled
+        const step = (e: Event, down: boolean, fresh: boolean) => {
           const y = window.scrollY;
-          const size = Math.abs(e.deltaY);
-          // A trackpad keeps sending its fading momentum: only a pause or a harder push is a new gesture
-          const fresh = e.timeStamp - wheelAt > 120 || size > wheelSize + 1;
-          wheelAt = e.timeStamp;
-          wheelSize = size;
           const below = y - st.end > 2; // the story has started to leave the screen
-          if (e.ctrlKey || size <= Math.abs(e.deltaX)) return; // pinch zoom, sideways swipe
-          if (below && (e.deltaY > 0 || y - st.end > window.innerHeight / 2)) return;
-          const next = e.deltaY > 0 ? stops.find((t) => px(t) > y + 2) : stops.filter((t) => px(t) < y - 2).pop();
+          if (below && (down || y - st.end > window.innerHeight / 2)) return;
+          const next = down ? stops.find((t) => px(t) > y + 2) : stops.filter((t) => px(t) < y - 2).pop();
           const free = !glide?.isActive() && (fresh || below); // scrolling back up into the story lands on its last stop
           if (next === undefined && free) return; // first or last stop: the page scrolls on as usual
           e.preventDefault();
@@ -254,9 +247,30 @@ export default function Motion() {
             onUpdate: () => window.scrollTo({ top: pos.y, behavior: 'instant' }),
           });
         };
+        let wheelAt = 0;
+        let wheelSize = 0;
+        const onWheel = (e: WheelEvent) => {
+          const size = Math.abs(e.deltaY);
+          // A trackpad keeps sending its fading momentum: only a pause or a harder push is a new gesture
+          const fresh = e.timeStamp - wheelAt > 120 || size > wheelSize + 1;
+          wheelAt = e.timeStamp;
+          wheelSize = size;
+          if (e.ctrlKey || size <= Math.abs(e.deltaX)) return; // pinch zoom, sideways swipe
+          step(e, e.deltaY > 0, fresh);
+        };
+        // Paging keys too: a page jump passed over the figures that sit less than a screen apart
+        const PAGING: Record<string, boolean> = { PageDown: true, ArrowDown: true, PageUp: false, ArrowUp: false };
+        const onKey = (e: KeyboardEvent) => {
+          if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+          if ((e.target as Element).closest?.('input, textarea, select, button, [contenteditable]')) return;
+          const down = e.key === ' ' ? !e.shiftKey : PAGING[e.key];
+          if (down !== undefined) step(e, down, true);
+        };
         window.addEventListener('wheel', onWheel, { passive: false });
+        window.addEventListener('keydown', onKey);
         cleanup.push(() => {
           window.removeEventListener('wheel', onWheel);
+          window.removeEventListener('keydown', onKey);
           glide?.kill();
         });
 
