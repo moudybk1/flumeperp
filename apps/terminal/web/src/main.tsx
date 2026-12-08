@@ -77,19 +77,6 @@ function Shell() {
   return (
     <div className={`app${page.path === '/' ? ' app-terminal' : ''}`}>
       <header className="topbar">
-        <button
-          type="button"
-          className="nav-burger"
-          aria-label="Menu"
-          aria-controls="nav-drawer"
-          aria-expanded={drawerOpen}
-          onClick={() => {
-            drawer.current?.showModal();
-            setDrawerOpen(true);
-          }}
-        >
-          <MenuIcon />
-        </button>
         <a className="topbar-logo" href="/" onClick={link('/')} aria-label="Flume, Trade">
           <FlumeLogo height={22} className="logo-full" />
           <FlumeLogo variant="icon" height={26} className="logo-mark" />
@@ -170,6 +157,19 @@ function Shell() {
             </button>
           )}
         </div>
+        <button
+          type="button"
+          className="nav-burger"
+          aria-label="Menu"
+          aria-controls="nav-drawer"
+          aria-expanded={drawerOpen}
+          onClick={() => {
+            drawer.current?.showModal();
+            setDrawerOpen(true);
+          }}
+        >
+          <MenuIcon />
+        </button>
       </header>
 
       <dialog id="nav-drawer" ref={drawer} className="nav-drawer" aria-label="Menu" onClose={() => setDrawerOpen(false)} onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}>
