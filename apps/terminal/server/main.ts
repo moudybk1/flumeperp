@@ -8,7 +8,7 @@ import { all, db, run } from './db.ts';
 import { AuthError, COOKIE, cookie, guest, identify, nonce, signOut, verifySignIn, type Identity } from './auth.ts';
 import { pacificaFeed } from './venues/pacifica.ts';
 import { phoenixFeed } from './venues/phoenix.ts';
-import { INTERVALS, type Interval } from './venues/feed.ts';
+import { INTERVALS, type Candle, type Interval } from './venues/feed.ts';
 import { marketView, routableBooks, sizeForUsd } from './engine/markets.ts';
 import { route, type Side, type Venue } from './engine/router.ts';
 import { RiskError } from './engine/risk.ts';
@@ -70,16 +70,32 @@ const insight = (sym: string) => {
 };
 
 // Venue REST reads (candles, trades) shared by every browser for a few seconds. A failure is kept 5 s (30 s after a
-// 429), so every browser's poll does not ask the venue again at once while it is refusing.
-const cache = new Map<string, { until: number; value: Promise<unknown> }>();
+// 429), so every browser's poll does not ask the venue again at once while it is refusing, and meanwhile the last
+// answer that came back is served. Pacifica gives an IP 1000 credits a minute, shared with every live account's
+// reads and orders on this host: a kline read costs 120 of them, a trades read 10.
+const cache = new Map<string, { until: number; value: Promise<unknown>; good?: unknown }>();
 function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
   if (hit && Date.now() < hit.until) return hit.value as Promise<T>;
-  const value = load();
-  const entry = { until: Date.now() + ttlMs, value };
+  const entry: { until: number; value: Promise<unknown>; good?: unknown } = { until: Date.now() + ttlMs, value: load(), good: hit?.good };
   cache.set(key, entry);
-  value.catch((e: Error) => (entry.until = Date.now() + (/\b429\b/.test(e?.message ?? '') ? 30_000 : 5_000)));
-  return value;
+  entry.value.then(
+    (v) => (entry.good = v),
+    (e: Error) => (entry.until = Date.now() + (/\b429\b/.test(e?.message ?? '') ? 30_000 : 5_000)),
+  );
+  return (entry.good === undefined ? entry.value : entry.value.catch(() => entry.good)) as Promise<T>;
+}
+
+/** Between the minute's kline reads the newest bar follows the live mark: the shared array grows in place. */
+function followMark(k: Candle[], mark: number | null | undefined, sec: number): Candle[] {
+  const last = k.at(-1);
+  if (!last || !mark) return k;
+  const dp = Math.max(...k.slice(-20).map((c) => (String(c.close).split('.')[1] ?? '').length)); // the venue's own price steps
+  mark = Number(mark.toFixed(dp));
+  const t = Math.floor(Date.now() / 1000 / sec) * sec;
+  if (t > last.time) k.push({ time: t, open: last.close, high: Math.max(last.close, mark), low: Math.min(last.close, mark), close: mark, volume: 0 });
+  else if (t === last.time) Object.assign(last, { high: Math.max(last.high, mark), low: Math.min(last.low, mark), close: mark });
+  return k;
 }
 
 // ── HTTP helpers ─────────────────────────────────────────────────────────────
@@ -297,16 +313,17 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const venue = venueOf(q.get('venue'), false) as Venue;
     const interval = q.get('interval') ?? '';
     if (!(interval in INTERVALS)) throw invalid(`Interval must be one of ${Object.keys(INTERVALS).join(', ')}.`, 'interval');
-    const ttl = Math.min(10_000, (INTERVALS[interval as Interval] * 1000) / 6);
+    const f = feedOf(venue);
     try {
-      return json(res, 200, await cached(`c:${venue}:${sym}:${interval}`, ttl, () => feedOf(venue).candles(sym, interval as Interval)));
+      const k = await cached(`c:${venue}:${sym}:${interval}`, 60_000, () => f.candles(sym, interval as Interval));
+      return json(res, 200, followMark(k, f.live() ? f.ticker(sym)?.mark : null, INTERVALS[interval as Interval]));
     } catch (e) {
       throw new HttpError(503, 'unavailable', `${venue} did not answer (${(e as Error).message}). Try again.`);
     }
   }
   if (key === 'GET /api/trades') {
     const sym = symOf(q.get('sym'));
-    const lists = await Promise.all(feeds.map((f) => cached(`t:${f.venue}:${sym}`, 2_000, () => f.trades(sym)).catch(() => [])));
+    const lists = await Promise.all(feeds.map((f) => cached(`t:${f.venue}:${sym}`, 5_000, () => f.trades(sym)).catch(() => [])));
     return json(res, 200, lists.flat().sort((a, b) => b.ts - a.ts).slice(0, 60));
   }
 
