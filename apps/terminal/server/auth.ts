@@ -87,6 +87,8 @@ export function identify(token: string | undefined): Identity | null {
   if (!t || t.exp < Date.now()) return null;
   const u = get<{ signed_out_at: number | null }>('select signed_out_at from users where id = ? and wallet = ?', t.uid, t.wallet);
   if (!u || (u.signed_out_at !== null && t.iat <= u.signed_out_at)) return null;
+  // A wallet taken off a private server's list loses its cookie now, not when it expires (paper guests are not on it).
+  if (config.allowedWallets.length && !t.wallet.startsWith('guest:') && !config.allowedWallets.includes(t.wallet)) return null;
   return { uid: t.uid, wallet: t.wallet, guest: t.wallet.startsWith('guest:') };
 }
 
