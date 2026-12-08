@@ -43,9 +43,10 @@ export function TicketPanel({ sym, side, onSide, className, hidden }: { sym: str
   useEffect(() => {
     if (lev === null) return;
     if (lev === saved) return setLev(null);
-    const t = setTimeout(() => api('/settings', { leverage: lev }).catch((e: Error) => (toast(e.message, 'bad'), setLev(null))), 350);
+    // The answer reloads the account: a server with no venue connected pushes no account, and "Saving…" would stay.
+    const t = setTimeout(() => api('/settings', { leverage: lev }).then(refresh, (e: Error) => (toast(e.message, 'bad'), setLev(null))), 350);
     return () => clearTimeout(t);
-  }, [lev, saved, toast]);
+  }, [lev, saved, toast, refresh]);
   const maxUsd = Math.max(0, freeUsd ?? 0) * leverage;
   const position = account?.positions.find((p) => p.sym === sym)?.net ?? 0;
   const killed = account?.killed;
