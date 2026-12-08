@@ -1,13 +1,16 @@
 // The web app talks only to /api (05-API). Types come straight from the server modules.
 import { useEffect, useState } from 'react';
-import type { MarketView, VenueView } from '../../server/engine/markets.ts';
+import type { MarketView as MarketBase, VenueView as VenueBase } from '../../server/engine/markets.ts';
 import type { Route, Venue } from '../../server/engine/router.ts';
 import type { Account, EventRow, FillRow, OrderRecord, OrderRow, RouteRow } from '../../server/engine/session.ts';
 import type { PlanView } from '../../server/engine/plans.ts';
 import type { Insight } from '../../server/engine/agent.ts';
 import type { Candle, Interval, Trade } from '../../server/venues/feed.ts';
 
-export type { Account, Candle, EventRow, FillRow, Insight, Interval, MarketView, OrderRecord, OrderRow, PlanView, Route, RouteRow, Trade, Venue, VenueView };
+export type { Account, Candle, EventRow, FillRow, Insight, Interval, OrderRecord, OrderRow, PlanView, Route, RouteRow, Trade, Venue };
+/** The markets list (GET /api/markets, the stream) adds each venue's lot, null until the venue has said it. */
+export type VenueView = VenueBase & { lot?: number | null };
+export type MarketView = Omit<MarketBase, 'venues'> & { venues: VenueView[] };
 export type Config = {
   mode: 'paper' | 'live';
   switchUrl: string | null; // the terminal in the other mode, when the server names one

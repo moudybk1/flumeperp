@@ -54,7 +54,13 @@ const publicConfig = {
   paperBalanceUsd: config.paperBalanceUsd,
   slippageBps: config.slippageBps,
 };
-const markets = () => ({ markets: MARKETS.map((s) => marketView(feeds, s)) });
+// With each venue's lot: the plan wizards floor a slice to it, as the venues do, before checking the $10 minimum.
+const markets = () => ({
+  markets: MARKETS.map((s) => {
+    const m = marketView(feeds, s);
+    return { ...m, venues: m.venues.map((v) => ({ ...v, lot: feedOf(v.venue).lot(s) ?? null })) };
+  }),
+});
 /** The agent's market read: D1, H4 and H1 summed up by the model (or the rules), cached ten minutes per market. */
 const insight = (sym: string) => {
   const price = marketView(feeds, sym).venues.find((v) => v.mid !== null)?.mid;

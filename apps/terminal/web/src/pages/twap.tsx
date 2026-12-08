@@ -1,10 +1,10 @@
 // TWAP: equal USD slices over a duration, every slice routed to the cheaper venue (or one venue). Set up in a wizard
 // like Agentic Trade's: the market read, buy or sell, the order, review.
 import { useState } from 'react';
-import { fmtDateTime, fmtPrice, fmtSize, fmtUsd, VENUE_NAMES, type PlanView, type Side, type Venue } from '../api.ts';
+import { fmtDateTime, fmtPrice, fmtSize, fmtUsd, VENUE_NAMES, VENUES, type PlanView, type Side, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Badge, Field } from '../ui.tsx';
-import { Choice, ChoiceCards, Heading, hours, LeverageField, Line, MarketStep, MoneyField, num, ReadNote, ReviewStep, SettingsStep, usePlanLeverage, useSetupMarket, useStart, venueOptions, Wizard, withTrend } from './setup.tsx';
+import { Choice, ChoiceCards, Heading, hours, LeverageField, Line, MarketStep, MoneyField, num, onLotText, ReadNote, ReviewStep, SettingsStep, usePlanLeverage, usePlanLimits, useSetupMarket, useStart, venueOptions, Wizard, withTrend } from './setup.tsx';
 
 const STEPS = ['Market', 'Direction', 'Order', 'Review'];
 const DURATIONS = [5, 15, 30, 60, 120, 240];
@@ -27,18 +27,26 @@ export function TwapSetup() {
 
   const totalN = num(total);
   const durationN = Number(duration);
-  const slicesN = slices.trim() === '' ? autoSlices(durationN, totalN) : num(slices);
+  const lim = usePlanLimits(sym, m);
+  const lotVenues = venue === 'auto' ? VENUES : [venue];
+  let auto = autoSlices(durationN, totalN);
+  while (auto > 1 && lim.onLot(totalN / auto, lotVenues) < 10) auto--; // a $10 slice floors under $10 on the lot
+  const slicesN = slices.trim() === '' ? auto : num(slices);
   const sliceUsd = totalN / slicesN;
   const maxOrder = account?.settings.maxOrderUsd ?? null;
+  const sliceLot = lim.onLot(sliceUsd, lotVenues);
   const { lev, setLev, free, short } = usePlanLeverage();
-  // Routed slices can land on either venue; the whole position's margin must fit somewhere.
-  const freeUsd = venue === 'auto' ? (free(['pacifica']) ?? 0) + (free(['phoenix']) ?? 0) : free([venue]);
+  // Routed slices go to the cheaper venue, whatever its margin, so they can all land on one: the emptier one decides.
+  const freeUsd = free(venue === 'auto' ? undefined : [venue]);
   const problems = {
-    total: !(totalN >= 10) ? 'At least $10.' : short(totalN / lev, freeUsd),
+    total: !(totalN >= 10)
+      ? 'At least $10.'
+      : lim.room !== null && totalN > lim.room ? `Your max position of ${fmtUsd(lim.maxPosition)} in ${sym} on the Risk page leaves ${fmtUsd(lim.room)}: later slices would be refused.`
+      : short(totalN / lev, freeUsd),
     slices: !(Number.isInteger(slicesN) && slicesN >= 1 && slicesN <= 200)
       ? 'A whole number from 1 to 200.'
-      : sliceUsd < 10 ? `Each slice is ${fmtUsd(sliceUsd)}, under the venues' $10 minimum order. Use fewer slices.`
-      : maxOrder !== null && sliceUsd > maxOrder ? `Each slice is ${fmtUsd(sliceUsd)}, above your max order of ${fmtUsd(maxOrder)} on the Risk page. Use more slices.` : null,
+      : sliceLot < 10 ? `Each slice is ${onLotText(sliceUsd, sliceLot)}, under the venues' $10 minimum order. Use fewer slices.`
+      : lim.maxOrder !== null && sliceUsd > lim.maxOrder ? `Each slice is ${fmtUsd(sliceUsd)}: with slippage it can pass your max order of ${fmtUsd(maxOrder)} on the Risk page. Use more slices.` : null,
   };
   const ok = !problems.total && !problems.slices;
   const reachable = !side ? 1 : !ok ? 2 : 3;
@@ -97,7 +105,7 @@ export function TwapSetup() {
               <MoneyField label="Total (USD)" value={total} onChange={setTotal} base={account?.equityUsd ?? null} shares={[0.1, 0.25, 0.5]} shareLabel="Share of equity" error={problems.total} hint={size ?? undefined} />
               <LeverageField value={lev} onChange={setLev} note={`The whole position needs about ${Number.isFinite(totalN) ? fmtUsd(totalN / lev) : '—'} of margin. This TWAP's slices use ${lev}x; your manual orders keep their own.`} />
               <Choice label="Duration" note="The first slice goes at once, the rest evenly over the duration." options={DURATIONS.map((d) => ({ id: String(d), label: hours(d / 60) }))} value={duration} onChange={setDuration} />
-              <Field label="Slices" error={problems.slices} hint={slices.trim() === '' ? `Auto: about one a minute (${autoSlices(durationN, totalN)}).` : undefined}>
+              <Field label="Slices" error={problems.slices} hint={slices.trim() === '' ? `Auto: about one a minute (${auto}).` : undefined}>
                 <input className="input num" inputMode="numeric" placeholder={`Auto (${autoSlices(durationN, totalN)})`} value={slices} onChange={(e) => setSlices(e.target.value)} />
               </Field>
               <Choice label="Venue" className="venue-seg" note="Best price prices every slice on both venues, fees included, and sends it to the cheaper one." options={venueOptions('slice')} value={venue} onChange={setVenue} />

@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { fmtDateTime, fmtFunding, fmtPrice, fmtSize, fmtUsd, fmtUsdFine, VENUE_NAMES, VENUES, type PlanView, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Badge } from '../ui.tsx';
-import { Choice, ChoiceCards, Heading, LeverageField, Line, MarketStep, MoneyField, num, ReadNote, ReviewStep, SettingsStep, usePlanLeverage, useSetupMarket, useStart, Wizard } from './setup.tsx';
+import { Choice, ChoiceCards, Heading, LeverageField, Line, MarketStep, MoneyField, num, onLotText, ReadNote, ReviewStep, SettingsStep, usePlanLeverage, usePlanLimits, useSetupMarket, useStart, Wizard } from './setup.tsx';
 
 const OUTCOME_TONE: Record<string, 'ok' | 'warn' | 'bad' | undefined> = { closed: 'ok', take_profit: 'ok', stop_loss: 'warn', leg_failed: 'bad', leg_lost: 'bad', close_incomplete: 'bad', killed: 'bad' };
 const STEPS = ['Market', 'Legs', 'Size and Risk', 'Review'];
@@ -41,13 +41,18 @@ export function PairSetup() {
   const maxOrder = account?.settings.maxOrderUsd ?? null;
   const missing = VENUES.filter((v) => account && account.venues.find((x) => x.venue === v)?.state !== 'connected');
   const { lev: leverage, setLev, free, short } = usePlanLeverage();
+  const lim = usePlanLimits(sym, m);
+  const slice = perLegN / slicesN;
+  const sliceLot = lim.onLot(slice, VENUES); // both legs trade the same size, on the coarser venue's lot
   const problems = {
     perLeg: !(perLegN >= 10)
       ? 'At least $10 a leg.'
-      : perLegN / slicesN < 10
-        ? `Each slice is ${fmtUsd(perLegN / slicesN)} a leg, under the venues' $10 minimum order. Use fewer slices or a bigger size.`
-      : maxOrder !== null && perLegN / slicesN > maxOrder
-        ? `Each slice is ${fmtUsd(perLegN / slicesN)} a leg, above your max order of ${fmtUsd(maxOrder)} on the Risk page. Use more slices.`
+      : sliceLot < 10
+        ? `Each slice is ${onLotText(slice, sliceLot)} a leg, under the venues' $10 minimum order. Use fewer slices or a bigger size.`
+      : lim.maxOrder !== null && slice > lim.maxOrder
+        ? `Each slice is ${fmtUsd(slice)} a leg: with slippage it can pass your max order of ${fmtUsd(maxOrder)} on the Risk page. Use more slices.`
+      : lim.room !== null && 2 * perLegN > lim.room
+        ? `Both legs count toward your max position of ${fmtUsd(lim.maxPosition)} in ${sym} on the Risk page: ${fmtUsd(2 * perLegN)} where ${fmtUsd(lim.room)} is left.`
         : short(perLegN / leverage, free()), // one leg on each venue: the emptier one decides
     stop: !(stopN >= 0.5) ? 'At least $0.50.' : null,
     tp: !(tpN >= 0) ? 'Zero or more; empty is off.' : null,
