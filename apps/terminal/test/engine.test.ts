@@ -242,6 +242,41 @@ test('strategy replay: a breakout trails 3 ATR under the best close, and leaves 
   close(g!.gross, (110 / 102 - 1) * 1e4); // out at bar 63's close, the first bar D1/H4 no longer agree
 });
 
+test('scalp indicators: Supertrend turns with the move, Stochastic stays in 0..100, VWAP starts again each UTC day', () => {
+  const bar = (i: number, close: number, volume = 1) => ({ time: i * 3600, open: close, high: close + 0.5, low: close - 0.5, close, volume });
+  const bars = [...Array.from({ length: 40 }, (_, i) => bar(i, 140 - i)), ...Array.from({ length: 40 }, (_, i) => bar(40 + i, 101 + 2 * i))];
+  const x = indicators(bars);
+  assert.equal(x.trend[39], -1); // falling
+  assert.equal(x.trend[79], 1); // rising again
+  assert.ok([...x.stochK].every((k) => k >= 0 && k <= 100));
+  assert.ok(x.stochK[39]! < 20 && x.stochK[79]! > 80);
+  close(x.vwap[24]!, bars[24]!.close); // the first bar of day two: its own typical price
+  assert.ok(x.ema9[79]! > x.ema21[79]!);
+});
+
+import { makerSim } from '../scripts/maker-replay.ts';
+test('maker replay: the resting bid fills only when traded through, its own minute cannot take the target, the target pays maker', () => {
+  const m = (min: number, o: number, h: number, l: number, c: number) => ({ time: min * 60, open: o, high: h, low: l, close: c, volume: 1 });
+  // 61 flat 5m signal bars at 100 with a 1-wide range, then the 1m path after the last close (minute 305).
+  const sig = Array.from({ length: 61 }, (_, i) => ({ time: i * 300 - 300 * 61 + 305 * 60 - 300, open: 100, high: 100.5, low: 99.5, close: i === 60 ? 100.2 : 100, volume: 1 }));
+  const x = indicators(sig);
+  const up = sig.map(() => 'bullish' as const);
+  const a = x.atr[60]!, limit = 100.2 - 0.5 * a, tp = limit + 0.5 * a;
+  const v = { k: 0.5, t: 0.5, s: 1.5 };
+  const costs = { maker: 1.5, taker: 5 };
+  const T = sig[60]!.time + 300;
+  const at = (k: number) => T / 60 + k;
+  // touches the limit but does not trade through it, then trades through (and past the target in the same minute), then the target
+  const path = [m(at(0), 100.2, 100.3, limit, 100.1), m(at(1), 100.1, tp + 1, limit - 0.01, 100), m(at(2), 100, tp + 0.01, 99.99, tp)];
+  const [t] = makerSim(path, sig, x, up, 300, 'long', v, true, costs);
+  assert.ok(t, 'one scalp');
+  close(t.gross, (tp / limit - 1) * 1e4);
+  assert.equal(t.cost, 3); // maker in, maker out
+  // the same path entered at market on the close: taker in
+  const [mk] = makerSim(path, sig, x, up, 300, 'long', v, false, costs);
+  assert.equal(mk!.cost, 6.5);
+});
+
 test('governor bounds: size stays in 0..1 and rises at most 0.25 a review; the reply JSON is found however it is wrapped', () => {
   assert.equal(clampSize(1.5, 1), 1);
   assert.equal(clampSize(-1, 1), 0);

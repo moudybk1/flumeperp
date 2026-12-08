@@ -67,9 +67,10 @@ async function json(url: string): Promise<any> {
   }
 }
 
-export type Venue = 'pacifica' | 'phoenix';
-const PAGE: Record<Venue, number> = { pacifica: 3990, phoenix: 2490 };
-function page(venue: Venue, sym: string, iv: Interval, from: number, to: number): Promise<Candle[]> {
+/** binance: prices only, from the archive npm run binance-archive writes; Flume trades on the other two. */
+export type Venue = 'pacifica' | 'phoenix' | 'binance';
+const PAGE = { pacifica: 3990, phoenix: 2490 };
+function page(venue: 'pacifica' | 'phoenix', sym: string, iv: Interval, from: number, to: number): Promise<Candle[]> {
   if (venue === 'pacifica') {
     return json(`https://api.pacifica.fi/api/v1/kline?symbol=${sym}&interval=${iv}&start_time=${from}&end_time=${to}`).then((r) =>
       (r.data ?? []).map((k: any) => ({ time: k.t / 1000, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v })),
@@ -80,7 +81,22 @@ function page(venue: Venue, sym: string, iv: Interval, from: number, to: number)
   );
 }
 
+export function agg(bars: Candle[], sec: number): Candle[] {
+  const out: Candle[] = [];
+  for (const b of bars) {
+    const t = Math.floor(b.time / sec) * sec;
+    const last = out.at(-1);
+    if (last && last.time === t) Object.assign(last, { high: Math.max(last.high, b.high), low: Math.min(last.low, b.low), close: b.close, volume: last.volume + b.volume });
+    else out.push({ ...b, time: t });
+  }
+  return out;
+}
+
 export async function candles(venue: Venue, sym: string, iv: Interval, from: number): Promise<Candle[]> {
+  if (venue === 'binance') {
+    const five: Candle[] = JSON.parse(readFileSync(`data/replay/binance-${sym}-5m.json`, 'utf8'));
+    return agg(five.filter((c) => c.time * 1000 >= from), INTERVALS[iv]);
+  }
   const now = Date.now();
   const file = `data/replay/${venue}-${sym}-${iv}-${new Date(from).toISOString().slice(0, 10)}-${new Date(now).toISOString().slice(0, 10)}.json`;
   try {
@@ -140,7 +156,7 @@ async function main() {
   });
   const frame = a.frame as Interval;
   const venue = a.venue as Venue;
-  if (!['1m', '5m', '15m'].includes(frame) || !['pacifica', 'phoenix'].includes(venue)) throw new Error('--frame 1m|5m|15m, --venue pacifica|phoenix');
+  if (!['1m', '5m', '15m'].includes(frame) || !['pacifica', 'phoenix', 'binance'].includes(venue)) throw new Error('--frame 1m|5m|15m, --venue pacifica|phoenix|binance');
   const from = Date.parse(a.from);
   const feeBps = Number(a.fee), costBps = 2 * (feeBps + Number(a.slip));
   console.log(`Agentic Trade replay · ${venue} ${frame} candles from ${a.from} · cost ${costBps} bps a round trip (taker ${feeBps} + slippage ${a.slip}, each side)`);
