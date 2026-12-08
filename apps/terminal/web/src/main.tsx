@@ -47,12 +47,16 @@ function Shell() {
     if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) e.preventDefault();
   }
 
+  const [killing, setKilling] = useState(false);
   async function kill() {
     if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
+    setKilling(true);
     try {
       await api('/kill', {});
     } catch (e) {
       toast((e as Error).message, 'bad');
+    } finally {
+      setKilling(false);
     }
   }
 
@@ -104,7 +108,7 @@ function Shell() {
                 </b>
               </span>
               <span className="topbar-sep" aria-hidden="true" />
-              <button type="button" className="kill-btn" onClick={kill} disabled={!!killed} title="Cancel every order and close every position on both venues" aria-label="Kill: cancel every order and close every position">
+              <button type="button" className="kill-btn" onClick={kill} disabled={!!killed || killing} title="Cancel every order and close every position on both venues" aria-label="Kill: cancel every order and close every position">
                 <StopIcon />
                 <span>Kill</span>
               </button>

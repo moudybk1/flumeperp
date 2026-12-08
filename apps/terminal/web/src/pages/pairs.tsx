@@ -202,7 +202,7 @@ export function PairSetup() {
   );
 }
 
-export function PairCard({ p, onClose }: { p: PlanView; onClose: () => void }) {
+export function PairCard({ p, busy, onClose }: { p: PlanView; busy: boolean; onClose: () => void }) {
   const st = p.state;
   const legs = [st.legs.long, st.legs.short] as { venue: Venue; side: string; sent: number; filled: number; closed: number; cost: number; fees: number }[];
   const net = (st.legs.long.filled - st.legs.long.closed) - (st.legs.short.filled - st.legs.short.closed);
@@ -278,7 +278,7 @@ export function PairCard({ p, onClose }: { p: PlanView; onClose: () => void }) {
         </ul>
       )}
       {!done && st.phase !== 'closing' && (
-        <button type="button" className="mini-btn" onClick={onClose}>
+        <button type="button" className="mini-btn" disabled={busy} onClick={onClose}>
           Close both legs
         </button>
       )}

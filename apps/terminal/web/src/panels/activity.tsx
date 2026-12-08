@@ -17,10 +17,13 @@ export function ActivityPanel({ className }: { className: string }) {
   const syms = [...new Set(legs.map((l) => l.sym))];
   const orders = account?.venues.flatMap((v) => v.orders.map((o) => ({ ...o, venue: v.venue }))) ?? [];
   const running = plans.filter((p) => p.status !== 'done');
+  // Requests in flight (Close all sends one per market): the Close and Cancel buttons wait for them, so a double click sends one.
+  const [busy, setBusy] = useState(0);
 
   async function close(sym: string, venue?: Venue, managedBy?: string) {
     // A plan that still holds this position would find it gone mid-run: say so before closing it by hand.
     if (managedBy && !confirm(`${managedBy} manages this position. Close it anyway? The plan will see it closed.`)) return;
+    setBusy((n) => n + 1);
     try {
       const out = await api<OrderRecord[]>('/positions/close', { sym, venue });
       const bad = out.find((o) => o.status === 'rejected');
@@ -28,6 +31,8 @@ export function ActivityPanel({ className }: { className: string }) {
       else toast(venue ? `Closing on ${VENUE_NAMES[venue]}.` : 'Closing on every venue.');
     } catch (e) {
       toast((e as Error).message, 'bad');
+    } finally {
+      setBusy((n) => n - 1);
     }
     refresh();
   }
@@ -47,7 +52,7 @@ export function ActivityPanel({ className }: { className: string }) {
         onChange={setTab}
         tools={
           tab === 'positions' && syms.length > 0 ? (
-            <button type="button" className="mini-btn" onClick={() => syms.forEach((s) => void close(s))}>
+            <button type="button" className="mini-btn" disabled={busy > 0} onClick={() => syms.forEach((s) => void close(s))}>
               Close all
             </button>
           ) : tab === 'routes' || tab === 'fills' ? (
@@ -86,7 +91,7 @@ export function ActivityPanel({ className }: { className: string }) {
                   </span>
                 </td>
                 <td className="r">
-                  <button type="button" className="mini-btn" onClick={() => void close(l.sym, l.venue, managed || undefined)}>
+                  <button type="button" className="mini-btn" disabled={busy > 0} onClick={() => void close(l.sym, l.venue, managed || undefined)}>
                     Close
                   </button>
                 </td>
@@ -112,7 +117,13 @@ export function ActivityPanel({ className }: { className: string }) {
                   <button
                     type="button"
                     className="mini-btn"
-                    onClick={() => api(`/orders/${o.ref}/cancel`, { venue: o.venue }).then(() => (toast('Order cancelled.'), refresh()), (e: Error) => toast(e.message, 'bad'))}
+                    disabled={busy > 0}
+                    onClick={() => {
+                      setBusy((n) => n + 1);
+                      api(`/orders/${o.ref}/cancel`, { venue: o.venue })
+                        .then(() => (toast('Order cancelled.'), refresh()), (e: Error) => toast(e.message, 'bad'))
+                        .finally(() => setBusy((n) => n - 1));
+                    }}
                   >
                     Cancel
                   </button>

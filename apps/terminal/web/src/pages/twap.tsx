@@ -143,7 +143,7 @@ export function TwapSetup() {
   );
 }
 
-export function TwapCard({ p, onCancel }: { p: PlanView; onCancel: () => void }) {
+export function TwapCard({ p, busy, onCancel }: { p: PlanView; busy: boolean; onCancel: () => void }) {
   const st = p.state;
   const progress = (st.slicesDone / p.input.slices) * 100;
   const done = p.status === 'done';
@@ -197,7 +197,7 @@ export function TwapCard({ p, onCancel }: { p: PlanView; onCancel: () => void })
         </ul>
       )}
       {!done && (
-        <button type="button" className="mini-btn" onClick={onCancel}>
+        <button type="button" className="mini-btn" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
       )}

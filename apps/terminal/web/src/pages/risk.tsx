@@ -35,12 +35,16 @@ export function RiskPage() {
       setBusy(false);
     }
   }
+  const [killing, setKilling] = useState(false);
   async function kill() {
     if (!confirm('Kill: cancel every order and close every position on every venue?')) return;
+    setKilling(true);
     try {
       await api('/kill', {});
     } catch (e) {
       toast((e as Error).message, 'bad');
+    } finally {
+      setKilling(false);
     }
   }
   async function resume() {
@@ -113,7 +117,7 @@ export function RiskPage() {
               <b>Kill</b>
               <span className="muted">Cancels every order and closes every position on both venues, then stops new risk until you resume.</span>
             </div>
-            <button type="button" className="flume-btn flume-btn--kill" onClick={kill} disabled={!!killed}>
+            <button type="button" className="flume-btn flume-btn--kill" onClick={kill} disabled={!!killed || killing}>
               Kill
             </button>
           </div>

@@ -298,10 +298,15 @@ function TwapStrategy({ running, active, onPick }: CardProps) {
 
 function PlanCard({ p }: { p: PlanView }) {
   const { toast } = useApp();
-  const cancel = (done: string) => () => api(`/plans/${p.id}/cancel`, {}).then(() => toast(done), (e: Error) => toast(e.message, 'bad'));
-  if (p.kind === 'agent') return <AgentCard p={p} onStop={cancel(`Stopping agent #${p.id}.`)} />;
-  if (p.kind === 'pair') return <PairCard p={p} onClose={cancel(`Closing pair #${p.id}: both legs.`)} />;
-  return <TwapCard p={p} onCancel={cancel('TWAP cancelled.')} />;
+  // Busy from the click until the plan's own state takes the button away; a refusal frees it again.
+  const [busy, setBusy] = useState(false);
+  const cancel = (done: string) => () => {
+    setBusy(true);
+    api(`/plans/${p.id}/cancel`, {}).then(() => toast(done), (e: Error) => (toast(e.message, 'bad'), setBusy(false)));
+  };
+  if (p.kind === 'agent') return <AgentCard p={p} busy={busy} onStop={cancel(`Stopping agent #${p.id}.`)} />;
+  if (p.kind === 'pair') return <PairCard p={p} busy={busy} onClose={cancel(`Closing pair #${p.id}: both legs.`)} />;
+  return <TwapCard p={p} busy={busy} onCancel={cancel('TWAP cancelled.')} />;
 }
 
 const OUTCOME: Record<string, [string, 'ok' | 'warn' | 'bad' | undefined]> = {
@@ -316,7 +321,7 @@ const OUTCOME: Record<string, [string, 'ok' | 'warn' | 'bad' | undefined]> = {
 const ARROW = { bullish: '↑', bearish: '↓', neutral: '→' } as const;
 const TREND_TONE = { bullish: 'up', bearish: 'down', neutral: 'muted' } as const;
 
-function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
+function AgentCard({ p, busy, onStop }: { p: PlanView; busy: boolean; onStop: () => void }) {
   const st = p.state;
   const done = p.status === 'done';
   const sc = st.scalp;
@@ -381,7 +386,7 @@ function AgentCard({ p, onStop }: { p: PlanView; onStop: () => void }) {
         ))}
       </ol>
       {!done && st.ending !== 'stopped' && (
-        <button type="button" className="mini-btn" onClick={onStop}>
+        <button type="button" className="mini-btn" disabled={busy} onClick={onStop}>
           {st.phase === 'waiting' ? 'Stop agent' : 'Stop and close'}
         </button>
       )}
