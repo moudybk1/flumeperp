@@ -234,21 +234,6 @@ p {
   display: inline-block;
 }
 
-.line--in {
-  display: flex;
-  align-items: center;
-  gap: 0.22em;
-}
-
-.dash {
-  display: block;
-  flex: none;
-  width: 1.05em;
-  height: max(2px, 0.07em);
-  background: linear-gradient(90deg, transparent, currentColor);
-  transform-origin: left;
-}
-
 /* ── Preloader ─────────────────────────────────────────────────────────── */
 
 .preloader {
@@ -542,10 +527,6 @@ main,
   justify-items: center;
 }
 
-.center .line--in {
-  justify-content: center;
-}
-
 .center p {
   max-width: 46ch;
   margin-top: 20px;
@@ -648,7 +629,7 @@ main,
 .marquee-track {
   display: flex;
   align-items: center;
-  gap: 3vw;
+  gap: 8vw;
   width: max-content;
   will-change: transform;
 }
@@ -657,11 +638,6 @@ main,
   flex: none;
   width: auto;
   height: 21vw;
-}
-
-.marquee-track .dash {
-  width: 15vw;
-  height: 1.5vw;
 }
 
 .terminal {
@@ -962,12 +938,6 @@ main,
   align-items: center;
   gap: 10px;
   min-height: 18px; /* the height of a Coming soon tag, so every card's title starts on the same line */
-}
-
-.card-no .dash {
-  width: 28px;
-  height: 1px;
-  background: currentColor;
 }
 
 .card h3 {

@@ -12,7 +12,7 @@ const Arrow = () => (
 // Marks what the page describes but the app (apps/terminal) does not do yet
 const Soon = () => <span className="soon">Coming soon</span>;
 
-/** Tag chip + two-line headline; the second line is indented behind a dash. */
+/** Tag chip + two-line headline. */
 function Head({ chip, a, b, as: Tag = 'h2' }: { chip: string; a: string; b: string; as?: 'h1' | 'h2' }) {
   return (
     <div className="head">
@@ -23,8 +23,7 @@ function Head({ chip, a, b, as: Tag = 'h2' }: { chip: string; a: string; b: stri
         <span className="line">
           <span>{a}</span>
         </span>{' '}
-        <span className="line line--in">
-          <i className="dash" aria-hidden="true" />
+        <span className="line">
           <span>{b}</span>
         </span>
       </Tag>
@@ -349,9 +348,7 @@ export default function Home() {
         <section className="marquee" data-marquee aria-label="The Flume terminal">
           <div className="marquee-track" data-marquee-track aria-hidden="true">
             <FlumeLogo variant="wordmark" height={100} />
-            <i className="dash" />
             <FlumeLogo variant="wordmark" height={100} />
-            <i className="dash" />
             <FlumeLogo variant="wordmark" height={100} />
           </div>
 
@@ -459,7 +456,7 @@ export default function Home() {
               {TRADERS.map((t, i) => (
                 <li className="card" key={t.who}>
                   <span className="card-no">
-                    Trader <i className="dash" aria-hidden="true" /> 0{i + 1}
+                    Trader 0{i + 1}
                   </span>
                   <h3>{t.who}</h3>
                   <p>{t.text}</p>

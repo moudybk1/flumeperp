@@ -78,14 +78,13 @@ export default function Motion() {
     const ctx = gsap.context(() => {
       if (reduce) return;
 
-      // Entrance: chip wipes in, headline lines rise, the dash draws, the rest fades up
+      // Entrance: chip wipes in, headline lines rise, the rest fades up
       const enter = (scope: Element) => {
         const q = gsap.utils.selector(scope);
         return gsap
           .timeline({ defaults: { ease: 'power3.out' } })
           .fromTo(q('.chip'), { clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)', duration: 0.6 }, 0)
           .from(q('.line > span'), { yPercent: 110, duration: 1, stagger: 0.12 }, 0.05)
-          .from(q('.title .dash'), { scaleX: 0, duration: 0.9 }, 0.4)
           .from(q('[data-reveal], .lede > *'), { y: 24, autoAlpha: 0, duration: 0.8, stagger: 0.08, clearProps: 'transform' }, 0.35);
       };
 
