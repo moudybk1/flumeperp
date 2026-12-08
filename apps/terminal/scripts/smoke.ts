@@ -1,4 +1,4 @@
-// npm run smoke: read-only checks before any order (MVP F-18). Every line says ok, or names what failed.
+// npm run smoke: read-only checks before any order. Every line says ok, or names what failed.
 // Optional SMOKE_WALLET=<address> also checks that wallet's Pacifica and Phoenix accounts.
 import { config } from '../server/config.ts';
 import { pacificaFeed } from '../server/venues/pacifica.ts';

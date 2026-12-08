@@ -332,7 +332,7 @@ export function phoenixLive(o: PhoenixOptions): VenueClient {
       throw new VenueError('rejected', 'Phoenix holds no resting Flume orders.');
     },
     async cancelAll() {
-      // To verify: Phoenix does not document cancels by the position authority (MVP §10).
+      // Unverified: Phoenix does not document cancels by the position authority.
       await needSol();
       const c = await phoenixClient();
       const k = await signers();
