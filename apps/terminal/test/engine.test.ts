@@ -184,6 +184,23 @@ test('agent rules: trend by the 20-bar EMA, a dip 2 ranges under it in an uptren
   assert.deepEqual(scalpExits('short', 100, 1), { tp: 97, sl: 103 });
 });
 
+import { replay } from '../scripts/agent-replay.ts';
+test('agent replay: a dip in an uptrend takes the target; a bar touching both stop and target counts as a stop', () => {
+  const bar = (i: number, close: number, range = 1) => ({ time: i * 60, open: close, high: close + range / 2, low: close - range / 2, close, volume: 0 });
+  const up = Array.from({ length: 60 }, (_, i) => bar(i, 100 + i * 0.1));
+  const d1 = up.map((b, k) => ({ ...b, time: -86_400 * (61 - k) })); // closed long before the first bar
+  const h4 = up.map((b, k) => ({ ...b, time: -14_400 * (61 - k) }));
+  const dip = [...up.slice(0, -1), bar(59, 101)];
+  const { tp, sl } = scalpExits('long', 101, scalpSignal(dip, 'long')!.atr);
+  const win = replay([...dip, { ...bar(60, 102), high: tp + 0.5 }], d1, h4, 'long', 60, 4);
+  assert.equal(win.length, 1);
+  assert.equal(win[0]!.by, 'target');
+  close(win[0]!.grossBps, (tp / 101 - 1) * 1e4);
+  const both = replay([...dip, { ...bar(60, 101), high: tp + 0.5, low: sl - 0.5 }], d1, h4, 'long', 60, 4);
+  assert.deepEqual([both[0]!.by, Math.round(both[0]!.grossBps)], ['stop', Math.round((sl / 101 - 1) * 1e4)]);
+  assert.equal(replay([...dip, { ...bar(60, 102), high: tp + 0.5 }], d1, h4, 'short', 60, 4).length, 0); // the gate: short against a bullish D1/H4
+});
+
 test('governor bounds: size stays in 0..1 and rises at most 0.25 a review; the reply JSON is found however it is wrapped', () => {
   assert.equal(clampSize(1.5, 1), 1);
   assert.equal(clampSize(-1, 1), 0);

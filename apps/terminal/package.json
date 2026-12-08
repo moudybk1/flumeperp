@@ -12,7 +12,8 @@
     "start": "npm run build:web && node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/main.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "smoke": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/smoke.ts"
+    "smoke": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/smoke.ts",
+    "replay": "node --disable-warning=ExperimentalWarning scripts/agent-replay.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.18.0",
