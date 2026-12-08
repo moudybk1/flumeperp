@@ -12,7 +12,7 @@ process.env.FLUME_MODE = 'paper';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'flume-test-'));
 const { createSessions } = await import('../server/engine/session.ts');
 const { plansFor } = await import('../server/engine/plans.ts');
-const { run, userByWallet } = await import('../server/db.ts');
+const { all, run, userByWallet } = await import('../server/db.ts');
 const { VenueError } = await import('../server/venues/types.ts');
 
 const market = { bid: 99.9, ask: 100.1, live: true, at: () => Date.now(), noBook: false };
@@ -371,4 +371,49 @@ test('route history carries the order status: a route the venue refused is marke
   assert.equal(o.status, 'rejected');
   await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
   assert.deepEqual((s.history('routes', 10) as { status: string }[]).map((r) => r.status), ['filled', 'rejected']);
+});
+
+test("agent stops: journaled as the plan's orders, so the one the venue fires reaches the plan; the other is taken back", async () => {
+  const { s } = await open();
+  const planId = Number(run("insert into plans (user_id, kind, sym, input, state, status, created_at) values (?, 'agent', 'SOL', '{}', '{}', 'running', ?)", s.user.id, Date.now()).lastInsertRowid);
+  await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' }, 'agent', planId);
+  const tpId = crypto.randomUUID(), slId = crypto.randomUUID();
+  await s.placeStops(planId, 'pacifica', { sym: 'SOL', side: 'sell', size: 1, tp: 110, sl: 95, tpId, slId });
+  const row = (id: string) => all<{ status: string; plan_id: number; kind: string }>('select status, plan_id, kind from orders where id = ?', id)[0]!;
+  assert.deepEqual([row(tpId).status, row(slId).status, row(slId).kind, row(slId).plan_id], ['resting', 'resting', 'stop', planId]);
+  try {
+    Object.assign(market, { bid: 94, ask: 94.2 }); // mid 94.1, under the stop
+    await until(() => row(slId).status === 'filled', 3_000);
+    const fill = all<{ plan_id: number; side: string }>('select o.plan_id, f.side from fills f join orders o on o.id = f.order_id where o.id = ?', slId).map((x) => ({ ...x }));
+    assert.deepEqual(fill, [{ plan_id: planId, side: 'sell' }], "the stop's fill is the plan's");
+    await s.cancelStops('pacifica', 'SOL', [tpId, slId]);
+    assert.deepEqual([row(tpId).status, row(slId).status], ['cancelled', 'filled']);
+    assert.equal(s.clients.get('pacifica')!.state()!.orders.length, 0);
+  } finally {
+    Object.assign(market, { bid: 99.9, ask: 100.1 });
+  }
+});
+
+test("agent: a scalp's stop and target rest on the venue; the stop it fires closes the scalp, books it, and takes the target back", async () => {
+  const { s } = await open();
+  const p = plansFor(s, feed);
+  try {
+    const v = p.startAgent({ sym: 'SOL', bias: 'long', frame: '15m', sizeUsd: 100, lossLimitUsd: 50, profitTargetUsd: 0, hours: 1, venue: 'pacifica' }, null);
+    await s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' }, 'agent', v.id); // a fill the plan owns, as after a restart
+    const plan = () => p.list().find((x) => x.id === v.id)!;
+    await until(() => !!plan().state.scalp?.stops, 8_000);
+    const { tp, sl } = plan().state.scalp.stops;
+    // Adopted at mid 100 with 0.2% as its range: target 100.6, stop 99.4, both resting on paper Pacifica.
+    assert.deepEqual(s.clients.get('pacifica')!.state()!.orders.map((o) => [o.ref, o.trigger]), [[tp, 100.6], [sl, 99.4]]);
+    Object.assign(market, { bid: 99.2, ask: 99.4 }); // mid 99.3: the venue's stop fires, Flume waits on it
+    await until(() => plan().state.scalps === 1, 10_000);
+    assert.match(plan().state.log.map((l: { text: string }) => l.text).join('\n'), /Scalp 1 lost \$[\d.]+ at its stop \(Pacifica's order\)/);
+    const status = (id: string) => all<{ status: string }>('select status from orders where id = ?', id)[0]!.status;
+    assert.deepEqual([status(sl), status(tp)], ['filled', 'cancelled']);
+    assert.equal(s.clients.get('pacifica')!.state()!.orders.length, 0, 'no stop left to fire on the next position');
+    assert.equal(all('select 1 from orders where plan_id = ? and source = ? and reduce_only = 1 and kind = ?', v.id, 'agent', 'market').length, 0, 'Flume sent no close of its own');
+  } finally {
+    Object.assign(market, { bid: 99.9, ask: 100.1 });
+    p.stop();
+  }
 });

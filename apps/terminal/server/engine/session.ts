@@ -9,7 +9,7 @@ import { midOf, routableBooks, sizeForUsd, STALE_MS } from './markets.ts';
 import { clampSettings, gate, RiskError, type Killed, type Settings } from './risk.ts';
 import { newPaperVenue, paperClient, type PaperVenue } from '../venues/paper.ts';
 import type { MarketFeed } from '../venues/feed.ts';
-import { VenueError, type VenueClient, type VenueFill } from '../venues/types.ts';
+import { VenueError, type StopRequest, type VenueClient, type VenueFill } from '../venues/types.ts';
 
 export const VENUES: Venue[] = ['pacifica', 'phoenix'];
 export const NAMES: Record<Venue, string> = { pacifica: 'Pacifica', phoenix: 'Phoenix' };
@@ -459,6 +459,46 @@ export class Session {
     this.push('fill', { id: f.id, venue: f.venue, sym: f.sym, side: f.side, size: f.size, price: f.price, fee: f.fee, liquidity: f.liquidity, orderId: order?.id ?? null, external: order ? 0 : 1, ts: f.ts });
   }
 
+  /**
+   * Hand a plan's stop and target to the venue, which fires them itself while Flume is down. Both are journaled as the
+   * plan's orders first, so the fill of whichever fires reaches the plan like any of its own.
+   */
+  async placeStops(planId: number, v: Venue, r: StopRequest) {
+    const c = this.clients.get(v);
+    if (!c?.setStops) throw new RiskError(`${NAMES[v]} does not hold stops for Flume yet.`);
+    const now = Date.now();
+    const legs = ([[r.tpId, r.tp], [r.slId, r.sl]] as const).filter(([, px]) => px !== null);
+    for (const [id, px] of legs) {
+      run(
+        `insert into orders (id, user_id, venue, sym, side, size, kind, price, reduce_only, source, plan_id, venue_ref, status, created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, 'stop', ?, 1, 'agent', ?, ?, 'sending', ?, ?)`,
+        id, this.user.id, v, r.sym, r.side, r.size, px, planId, id, now, now,
+      );
+    }
+    const ids = legs.map(([id]) => id);
+    const mark = (status: string, error: string | null) =>
+      run(`update orders set status = ?, error = ?, updated_at = ? where user_id = ? and status = 'sending' and id in (${ids.map(() => '?').join(',')})`, status, error, Date.now(), this.user.id, ...ids);
+    try {
+      await c.setStops(r);
+      mark('resting', null);
+    } catch (e) {
+      mark('rejected', (e as Error).message);
+      throw e;
+    }
+    event(this.user.id, 'stops', { venue: v, sym: r.sym, tp: r.tp, sl: r.sl, planId });
+    this.push('account', this.account());
+  }
+
+  /** Take back a plan's stops: one that fired, or that the venue dropped with the position, is simply gone. */
+  async cancelStops(v: Venue, sym: string, ids: string[]) {
+    const c = this.clients.get(v);
+    for (const id of ids) {
+      await c?.cancelStop?.(sym, id).catch(() => {});
+      run("update orders set status = 'cancelled', updated_at = ? where user_id = ? and id = ? and status in ('resting', 'sending')", Date.now(), this.user.id, id);
+    }
+    this.push('account', this.account());
+  }
+
   /** Close a market on one venue or every venue with reduce-only market orders. Allowed during a Kill. */
   async close(sym: string, venue?: Venue, source: Source = 'manual', slippageBps?: number) {
     const out: OrderRecord[] = [];
@@ -681,6 +721,6 @@ export const STALE_BOOK_MS = STALE_MS;
 
 export type Account = ReturnType<Session['account']>;
 export type FillRow = { id: string; venue: Venue; sym: string; side: Side; size: number; price: number; fee: number; liquidity: 'maker' | 'taker' | null; order_id: string | null; external: number; ts: number };
-export type OrderRow = { id: string; venue: Venue; sym: string; side: Side; size: number; kind: 'market' | 'limit'; price: number | null; reduce_only: number; source: Source; plan_id: number | null; status: string; error: string | null; created_at: number };
+export type OrderRow = { id: string; venue: Venue; sym: string; side: Side; size: number; kind: 'market' | 'limit' | 'stop'; price: number | null; reduce_only: number; source: Source; plan_id: number | null; status: string; error: string | null; created_at: number };
 export type RouteRow = { id: number; at: number; sym: string; side: Side; size: number; chosen: Venue | null; pinned: Venue | null; saved_bps: number | null; quotes: Route['quotes']; status: string | null };
 export type EventRow = { id: number; kind: string; detail: Record<string, unknown>; at: number };

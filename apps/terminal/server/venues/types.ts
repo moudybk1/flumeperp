@@ -3,7 +3,8 @@
 import type { Side, Venue } from '../engine/router.ts';
 
 export type Position = { sym: string; size: number; entryPrice: number }; // size signed, negative = short
-export type OpenOrder = { ref: string; sym: string; side: Side; size: number; filled: number; price: number; reduceOnly: boolean; external: boolean; at: number };
+/** trigger: set on a stop or take-profit order the venue holds; it fires a reduce-only market order there. */
+export type OpenOrder = { ref: string; sym: string; side: Side; size: number; filled: number; price: number; reduceOnly: boolean; external: boolean; at: number; trigger?: number };
 export type AccountState = { equityUsd: number; availableUsd: number; positions: Position[]; orders: OpenOrder[]; at: number };
 
 export type OrderRequest = {
@@ -21,6 +22,8 @@ export type OrderRequest = {
   onRef?: (ref: string) => void;
 };
 export type OrderResult = { ref: string; status: 'sent' | 'resting'; venueOrderId?: unknown };
+/** A position's exits held by the venue: `side` closes it, `size` caps what each closes, the ids are Flume's order ids. */
+export type StopRequest = { sym: string; side: Side; size: number; tp: number | null; sl: number | null; tpId: string; slId: string };
 
 export type VenueFill = {
   id: string; // venue fill id; unique per venue
@@ -60,6 +63,11 @@ export interface VenueClient {
   cancel(sym: string, ref: string): Promise<void>;
   /** Cancel every order Flume can see on the account. */
   cancelAll(): Promise<void>;
+  /** Place a stop and a target the venue itself fires (at the mark price, as reduce-only market orders), so they hold
+   *  while Flume is down. Only venues that keep such orders for Flume have it. */
+  setStops?(r: StopRequest): Promise<void>;
+  /** Cancel one of those by its id; one already fired or gone is not an error the caller needs. */
+  cancelStop?(sym: string, id: string): Promise<void>;
   /** Close every position with reduce-only market orders, retrying; throws if positions remain. */
   flatten(slippageBps: number): Promise<void>;
   /** Deliver each new fill once. */

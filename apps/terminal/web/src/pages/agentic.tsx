@@ -370,6 +370,7 @@ function AgentCard({ p, busy, onStop }: { p: PlanView; busy: boolean; onStop: ()
       {sc && (
         <p className="agent-now num">
           Entry {fmtPrice(sc.entry)} · target {fmtPrice(sc.tp)} · stop {fmtPrice(sc.sl)}
+          {sc.filledAt && (sc.stops ? ` · held by ${VENUE_NAMES[sc.stops.venue as keyof typeof VENUE_NAMES]}` : ' · watched by Flume')}
         </p>
       )}
       {st.governor && (

@@ -1,5 +1,6 @@
 // Plans (Blueprint §11.5–11.6): TWAP, delta-neutral pairs and agents. Each plan is a row in `plans` whose
 // state is rewritten on every change, so a restart resumes it from the last saved state.
+import { randomUUID } from 'node:crypto';
 import { config } from '../config.ts';
 import { alert, all, event, get, run } from '../db.ts';
 import { midOf } from './markets.ts';
@@ -35,7 +36,15 @@ export type PairState = {
 // Agent (Agentic Trade, after Monday's): a scalping session on the user's long or short bias. Code reads the trend and
 // picks every entry and exit; the model sums up the charts before it starts and governs the size as it runs.
 export type AgentInput = { sym: string; bias: Bias; frame: Frame; sizeUsd: number; lossLimitUsd: number; profitTargetUsd: number; hours: number; venue: Venue | 'auto'; leverage?: number };
-type Scalp = { side: Side; entry: number; tp: number; sl: number; why: string; sentAt: number; filledAt: number | null; entryPnl: number; exitBy: string | null };
+type Scalp = {
+  side: Side; entry: number; tp: number; sl: number; why: string; sentAt: number; filledAt: number | null; entryPnl: number; exitBy: string | null;
+  /** The stop and target resting on the venue (their Flume order ids), once placed. */
+  stops?: { venue: Venue; tp: string; sl: string } | null;
+  stopTries?: number;
+  stopTriedAt?: number;
+  /** When the price first reached the stop or target while the venue holds them: it gets 10 s to close first. */
+  crossedAt?: number | null;
+};
 export type AgentState = {
   phase: 'waiting' | 'holding' | 'closing';
   d1: Trend;
@@ -390,16 +399,50 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       }
       const sc = st.scalp;
       sc.filledAt ??= now;
+      // Hand the stop and target to the venue, so they close the scalp even while Flume is down (Monday's way). Flume's own
+      // watch below stays as the backup, and is all there is on a venue that holds no stops for Flume.
+      if (!sc.stops && !st.ending && st.phase !== 'closing' && (sc.stopTries ?? 0) < 3 && now - (sc.stopTriedAt ?? 0) >= 5_000) {
+        const v = VENUES.find((x) => Math.abs(net[x]) * m >= 0.5);
+        const c = v && s.clients.get(v);
+        if (v && c) {
+          sc.stopTriedAt = now;
+          if (!c.setStops) {
+            sc.stopTries = 3;
+            say(`${NAMES[v]} does not hold stops for Flume yet: Flume watches this scalp's stop and target itself.`);
+          } else if (c.state()?.orders.some((o) => o.sym === input.sym && o.trigger !== undefined && o.external)) {
+            sc.stopTries = 3; // a position's stops are one set: Flume's would replace yours
+            say(`You have your own stop on ${input.sym} on ${NAMES[v]}; Flume leaves it and watches this scalp itself.`);
+          } else {
+            sc.stopTries = (sc.stopTries ?? 0) + 1;
+            const ids = { tp: randomUUID(), sl: randomUUID() };
+            try {
+              await s.placeStops(r.id, v, { sym: input.sym, side: sc.side === 'buy' ? 'sell' : 'buy', size: Math.abs(net[v]), tp: sc.tp, sl: sc.sl, tpId: ids.tp, slId: ids.sl });
+              sc.stops = { venue: v, ...ids };
+              say(`Stop ${fmtPx(sc.sl)} and target ${fmtPx(sc.tp)} now rest on ${NAMES[v]}: they close the scalp even if Flume stops.`);
+            } catch (e) {
+              say(`Could not place the stop on ${NAMES[v]}: ${errText(e)}. ${sc.stopTries < 3 ? 'Trying again.' : 'Flume watches it itself.'}`);
+            }
+          }
+        }
+      }
       if (st.phase !== 'closing') {
         const long = sc.side === 'buy';
+        const atStop = long ? m <= sc.sl : m >= sc.sl;
+        const atTarget = long ? m >= sc.tp : m <= sc.tp;
+        // With the stop and target on the venue, its order closes first; Flume steps in only if the position is still open 10 s on.
+        sc.crossedAt = sc.stops && (atStop || atTarget) ? (sc.crossedAt ?? now) : null;
+        const venueFirst = !st.ending && sc.crossedAt != null && now - sc.crossedAt < 10_000;
         const exit: [string, string] | null =
           st.ending ? ['session', 'Session over: closing the open scalp.']
-          : (long ? m <= sc.sl : m >= sc.sl) ? ['stop', `Stop hit at ${fmtPx(m)}: closing.`]
-          : (long ? m >= sc.tp : m <= sc.tp) ? ['target', `Target hit at ${fmtPx(m)}: closing.`]
+          : venueFirst ? null
+          : atStop ? ['stop', `Stop hit at ${fmtPx(m)}: closing.`]
+          : atTarget ? ['target', `Target hit at ${fmtPx(m)}: closing.`]
           : now - sc.filledAt > MAX_BARS * frameMs ? ['time', `Time stop: no target after ${MAX_BARS} ${input.frame} bars. Closing.`]
           : null;
         st.phase = 'holding';
-        st.note = `Holding a ${dir(sc.side)} from ${fmtPx(sc.entry)}: target ${fmtPx(sc.tp)}, stop ${fmtPx(sc.sl)}. ${usd(pnl - sc.entryPnl)} on this scalp.`;
+        st.note = venueFirst
+          ? `At the ${atStop ? 'stop' : 'target'}: the order resting on ${NAMES[sc.stops!.venue]} is closing it.`
+          : `Holding a ${dir(sc.side)} from ${fmtPx(sc.entry)}: target ${fmtPx(sc.tp)}, stop ${fmtPx(sc.sl)}. ${usd(pnl - sc.entryPnl)} on this scalp.`;
         if (!exit) return save(r.id, st, status());
         say(exit[1]);
         Object.assign(st, { phase: 'closing', closeSentAt: null, closeTries: 0 });
@@ -408,6 +451,7 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       // The venues show nothing left of it although the journal still does (closed by hand, liquidated): the plan's
       // own count is off for good, so the session ends here instead of chasing a position that is not there.
       if (settled(st, now) && VENUES.every((v) => Math.abs(net[v]) * m < 0.5 || closable(v, input.sym, net[v]) === 0)) {
+        if (sc.stops) await s.cancelStops(sc.stops.venue, input.sym, [sc.stops.tp, sc.stops.sl]);
         say('The position is no longer on the venue (closed outside this session). The session ends here.');
         return save(r.id, st, 'done', st.ending ?? 'closed_elsewhere');
       }
@@ -431,11 +475,20 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
 
     // Flat. A scalp that was open: book its result.
     if (st.scalp?.filledAt) {
+      // The venue's own stop or target may have closed it; either way the other one, still resting, is taken back.
+      const stops = st.scalp.stops;
+      if (stops) {
+        const fired = all<{ id: string }>("select id from orders where user_id = ? and status = 'filled' and id in (?, ?)", uid, stops.tp, stops.sl).map((x) => x.id);
+        if (fired.includes(stops.tp)) st.scalp.exitBy = 'venue_target';
+        else if (fired.includes(stops.sl)) st.scalp.exitBy = 'venue_stop';
+        await s.cancelStops(stops.venue, input.sym, [stops.tp, stops.sl]);
+      }
       const result = pnl - st.scalp.entryPnl;
       st.scalps++;
       if (result > 0) st.wins++;
       else st.losses++;
-      const by = { target: ' at its target', stop: ' at its stop', time: ' on its time stop' }[st.scalp.exitBy ?? ''] ?? '';
+      const on = stops ? ` (${NAMES[stops.venue]}'s order)` : '';
+      const by = { target: ' at its target', stop: ' at its stop', time: ' on its time stop', venue_target: ` at its target${on}`, venue_stop: ` at its stop${on}` }[st.scalp.exitBy ?? ''] ?? '';
       say(`Scalp ${st.scalps} ${result >= 0 ? 'made' : 'lost'} ${usd(Math.abs(result)).slice(1)}${by}. Session ${usd(pnl)}.`);
       st.scalp = null;
       st.cooldownUntil = now + frameMs;

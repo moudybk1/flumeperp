@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { b58encode, type Keypair } from '../crypto.ts';
 import type { Venue } from '../engine/router.ts';
 import { getJson } from './feed.ts';
-import { VenueError, type AccountState, type OpenOrder, type OrderRequest, type VenueClient, type VenueFill } from './types.ts';
+import { VenueError, type AccountState, type OpenOrder, type OrderRequest, type StopRequest, type VenueClient, type VenueFill } from './types.ts';
 
 const REST = { mainnet: 'https://api.pacifica.fi/api/v1', testnet: 'https://test-api.pacifica.fi/api/v1' };
 const TRANSFERS = new Set(['deposit', 'deposit_release', 'withdraw', 'subaccount_transfer', 'payout']); // money in or out, not trading
@@ -128,19 +128,22 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       equityUsd: Number(acct.account_equity ?? acct.balance ?? 0),
       availableUsd: Number(acct.available_to_spend ?? 0),
       positions: (positions ?? []).map((p: any) => ({ sym: p.symbol, size: Number(p.amount) * (p.side === 'ask' ? -1 : 1), entryPrice: Number(p.entry_price) })),
-      orders: (orders ?? []).map(
-        (x: any): OpenOrder => ({
+      orders: (orders ?? []).map((x: any): OpenOrder => {
+        // Stop and take-profit orders list here too (order_type stop_*); a market one has no price of its own.
+        const trigger = String(x.order_type ?? '').startsWith('stop') && Number(x.stop_price) > 0 ? Number(x.stop_price) : undefined;
+        return {
           ref: x.client_order_id ?? String(x.order_id),
           sym: x.symbol,
           side: x.side === 'ask' ? 'sell' : 'buy',
           size: Number(x.initial_amount ?? x.amount),
           filled: Number(x.filled_amount ?? 0),
-          price: Number(x.price ?? x.initial_price),
+          price: Number(x.price ?? x.initial_price) || (trigger ?? 0),
           reduceOnly: !!x.reduce_only,
           external: !x.client_order_id,
           at: Number(x.created_at ?? Date.now()),
-        }),
-      ),
+          ...(trigger !== undefined ? { trigger } : {}),
+        };
+      }),
       at: Date.now(),
     };
     return last;
@@ -218,12 +221,36 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       return { ref: r.clientId, status: 'resting' };
     },
     async cancel(sym, ref) {
-      // An order placed outside Flume has no client id: its ref is Pacifica's own order id.
-      const external = last?.orders.find((x) => x.ref === ref)?.external;
-      await post('/orders/cancel', 'cancel_order', external ? { symbol: sym, order_id: Number(ref) } : { symbol: sym, client_order_id: ref });
+      // An order placed outside Flume has no client id: its ref is Pacifica's own order id. Stops cancel on their own path.
+      const o = last?.orders.find((x) => x.ref === ref);
+      const id = o?.external ? { symbol: sym, order_id: Number(ref) } : { symbol: sym, client_order_id: ref };
+      await (o?.trigger !== undefined ? post('/orders/stop/cancel', 'cancel_stop_order', id) : post('/orders/cancel', 'cancel_order', id));
     },
     async cancelAll() {
       await post('/orders/cancel_all', 'cancel_all_orders', { all_symbols: true, exclude_reduce_only: false });
+      // The Kill takes the stops too: one left behind would fire on the next position in that market.
+      const stops = (await refresh().catch(() => last))?.orders.filter((x) => x.trigger !== undefined) ?? [];
+      await Promise.all(stops.map((x) => this.cancel(x.sym, x.ref).catch(() => {})));
+    },
+    // POST /positions/tpsl. `side` is the side of the orders that close the position (ask for a long), as Pacifica's
+    // own SDK sends it; the docs' example shows the position's side. Either way a wrong side finds no position and is
+    // refused, so it cannot place exits the wrong way round.
+    async setStops(r: StopRequest) {
+      const info = (await marketInfo(o.network)).get(r.sym);
+      if (!info) throw new VenueError('rejected', `Pacifica does not list ${r.sym}.`);
+      const amount = onStep(r.size, info.lot, 'floor');
+      if (Number(amount) <= 0) throw new VenueError('rejected', `The size is below Pacifica's lot of ${info.lot} ${r.sym}.`);
+      const leg = (price: number, id: string) => ({ stop_price: onStep(price, info.tick, 'round'), client_order_id: id, trigger_price_type: 'mark_price', amount });
+      await post('/positions/tpsl', 'set_position_tpsl', {
+        symbol: r.sym,
+        side: r.side === 'buy' ? 'bid' : 'ask',
+        ...(r.tp !== null ? { take_profit: leg(r.tp, r.tpId) } : {}),
+        ...(r.sl !== null ? { stop_loss: leg(r.sl, r.slId) } : {}),
+        ...(o.builderCode ? { builder_code: o.builderCode } : {}),
+      });
+    },
+    async cancelStop(sym, id) {
+      await post('/orders/stop/cancel', 'cancel_stop_order', { symbol: sym, client_order_id: id });
     },
     async flatten(slippageBps) {
       for (let round = 0; round < 3; round++) {

@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { sweep, type Side, type Venue } from '../engine/router.ts';
 import type { MarketFeed } from './feed.ts';
-import { VenueError, type AccountState, type OpenOrder, type OrderRequest, type VenueClient, type VenueFill } from './types.ts';
+import { VenueError, type AccountState, type OpenOrder, type OrderRequest, type StopRequest, type VenueClient, type VenueFill } from './types.ts';
 
 export type Position = { sym: string; size: number; entryPrice: number }; // size signed, negative = short
 // leverage: per market, as Pacifica keeps it, set by the last opening order there.
@@ -77,10 +77,25 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
     for (const cb of listeners) cb(f);
   }
 
+  // Stops and targets fire as Pacifica's do: once the price passes the trigger (mid here, the mark there), a reduce-only
+  // market order for what the position still holds. One that finds the book too thin stays and tries again.
+  async function fireStops() {
+    for (const o of orders.filter((x) => x.trigger !== undefined)) {
+      const m = mid(feed, o.sym);
+      const above = (o.side === 'sell') === o.ref.endsWith(':tp'); // a long's target and a short's stop fire upward
+      if (m === null || (above ? m < o.trigger! : m > o.trigger!)) continue;
+      const pos = acct.positions.find((p) => p.sym === o.sym)?.size ?? 0;
+      const size = (o.side === 'buy' ? pos < 0 : pos > 0) ? Math.min(o.size, Math.abs(pos)) : 0;
+      orders = orders.filter((x) => x !== o);
+      if (size > 0) await client.place({ sym: o.sym, side: o.side, size, type: 'market', reduceOnly: true, slippageBps: 300, clientId: o.ref.replace(/:(tp|sl)$/, '') }).catch(() => (orders = [...orders, o]));
+    }
+  }
+
   // Resting post-only orders fill at their own price once the real book trades through them. A reduce-only one fills
   // only what the position still holds then, and the rest is cancelled: it never opens the other side.
   function crossCheck() {
-    for (const o of [...orders]) {
+    void fireStops();
+    for (const o of orders.filter((x) => x.trigger === undefined)) {
       const b = feed.book(o.sym);
       const crossed = o.side === 'buy' ? (b?.asks[0]?.price ?? Infinity) <= o.price : (b?.bids[0]?.price ?? -Infinity) >= o.price;
       if (!crossed) continue;
@@ -95,7 +110,8 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
     const v = valuation(acct, (s) => mid(feed, s), marginX());
     // Resting orders hold margin until they fill or are cancelled, as on the venues.
     const held = orders.filter((o) => !o.reduceOnly).reduce((n, o) => n + (o.size * o.price) / (acct.leverage?.[o.sym] ?? marginX()), 0);
-    return { equityUsd: v.equity, availableUsd: v.available - held, positions: acct.positions.map((p) => ({ ...p })), orders: orders.map(({ feeBps: _, ...o }) => o), at: Date.now() };
+    const shown = orders.map(({ feeBps: _, ...o }) => ({ ...o, ref: o.ref.replace(/:(tp|sl)$/, '') }));
+    return { equityUsd: v.equity, availableUsd: v.available - held, positions: acct.positions.map((p) => ({ ...p })), orders: shown, at: Date.now() };
   };
 
   const client: VenueClient = {
@@ -156,7 +172,20 @@ export function paperClient(venue: Venue, feed: MarketFeed, acct: PaperVenue, sa
       return { ref, status: 'resting' };
     },
     async cancel(_sym, ref) {
-      orders = orders.filter((o) => o.ref !== ref);
+      orders = orders.filter((o) => o.ref.replace(/:(tp|sl)$/, '') !== ref);
+    },
+    // Held in memory, as the resting orders are: a restart drops them, and the agent's own watch takes over.
+    async setStops(r: StopRequest) {
+      const pos = acct.positions.find((p) => p.sym === r.sym)?.size ?? 0;
+      if (!(r.side === 'buy' ? pos < 0 : pos > 0)) throw new VenueError('rejected', 'Position not found.');
+      const at = Date.now();
+      for (const [id, trigger, kind] of [[r.tpId, r.tp, 'tp'], [r.slId, r.sl, 'sl']] as const) {
+        if (trigger === null) continue;
+        orders.push({ ref: `${id}:${kind}`, sym: r.sym, side: r.side, size: r.size, filled: 0, price: trigger, trigger, reduceOnly: true, external: false, at, feeBps: 0 });
+      }
+    },
+    async cancelStop(_sym, id) {
+      orders = orders.filter((o) => o.ref.replace(/:(tp|sl)$/, '') !== id);
     },
     async cancelAll() {
       orders = [];

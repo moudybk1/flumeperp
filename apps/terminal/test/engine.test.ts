@@ -418,6 +418,40 @@ test('Pacifica: an order placed outside Flume is cancelled by its order id, a Fl
   }
 });
 
+test("Pacifica: a scalp's stop and target go to /positions/tpsl on the closing side, on the tick and lot, fired at the mark", async () => {
+  const f = stubFetch((url) => [200, url.includes('/info') ? { success: true, data: [{ symbol: 'SOL', lot_size: '0.01', tick_size: '0.01', min_order_size: '10', max_leverage: '20' }] } : { success: true }]);
+  try {
+    const c = pacificaLive({ network: 'testnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32).fill(2)), builderCode: null });
+    await c.setStops!({ sym: 'SOL', side: 'sell', size: 1.237, tp: 103.456, sl: 96.991, tpId: 't-1', slId: 's-1' });
+    const call = f.calls.find((x) => x.url.endsWith('/positions/tpsl'))!;
+    assert.equal(call.body.side, 'ask'); // a long's exits sell
+    assert.deepEqual(call.body.take_profit, { stop_price: '103.46', client_order_id: 't-1', trigger_price_type: 'mark_price', amount: '1.23' });
+    assert.deepEqual(call.body.stop_loss, { stop_price: '96.99', client_order_id: 's-1', trigger_price_type: 'mark_price', amount: '1.23' });
+    assert.equal(call.body.agent_wallet, keypairFromSeed(new Uint8Array(32).fill(2)).address);
+    await c.cancelStop!('SOL', 's-1');
+    assert.ok(f.calls.at(-1)!.url.endsWith('/orders/stop/cancel'));
+    assert.equal(f.calls.at(-1)!.body.client_order_id, 's-1');
+  } finally {
+    f.restore();
+  }
+});
+
+test('Pacifica: stop orders list with their trigger, cancel on the stop path, and the Kill takes them too', async () => {
+  const f = stubFetch((url) => [200, { success: true, data: url.includes('/orders?') ? [{ order_id: 7, client_order_id: 's-9', symbol: 'SOL', side: 'ask', initial_amount: '1', price: '0', stop_price: '95', order_type: 'stop_loss_market', reduce_only: true }] : url.includes('/positions?') ? [] : {} }]);
+  try {
+    const c = pacificaLive({ network: 'testnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32).fill(3)), builderCode: null });
+    const s = await c.refresh();
+    assert.deepEqual(s.orders.map((o) => [o.ref, o.trigger, o.price, o.reduceOnly]), [['s-9', 95, 95, true]]);
+    await c.cancel('SOL', 's-9');
+    assert.ok(f.calls.at(-1)!.url.endsWith('/orders/stop/cancel'));
+    await c.cancelAll();
+    assert.ok(f.calls.some((x) => x.url.endsWith('/orders/cancel_all')));
+    assert.ok(f.calls.at(-1)!.url.endsWith('/orders/stop/cancel'), 'the stop goes with the Kill');
+  } finally {
+    f.restore();
+  }
+});
+
 test('Pacifica: only a signed request refused for its key revokes it; any other 401/403 is passing', async () => {
   const code = (p: Promise<unknown>) => p.then(() => 'ok', (e: VenueError) => e.code);
   let answer: [number, unknown] = [401, { success: false, error: 'Unauthorized' }];
@@ -456,6 +490,43 @@ test('paper reduce-only: resting closes fill only what the position holds when t
   c.close();
   assert.deepEqual(acct.positions, [], 'flat, not 4 SOL short');
   assert.equal(c.state()!.orders.length, 0);
+});
+
+test("paper stops: a long's target fires upward and its stop downward, each closing only what is held, under its own id", async () => {
+  const book = { bids: [{ price: 99, size: 10 }], asks: [{ price: 101, size: 10 }], at: Date.now() };
+  const feed = { venue: 'pacifica', start() {}, live: () => true, book: () => book, lot: () => 0.01, ticker: () => undefined, fees: () => ({ takerBps: 4, makerBps: 1.5 }), candles: async () => [], trades: async () => [] } as any;
+  const acct = newPaperVenue(1000);
+  const c = paperClient('pacifica', feed, acct, () => {});
+  const fills: { orderRef: string | null; side: string }[] = [];
+  c.onFill((f) => fills.push(f));
+  const quote = (m: number) => Object.assign(book, { bids: [{ price: m - 0.1, size: 10 }], asks: [{ price: m + 0.1, size: 10 }] });
+  const tick = () => new Promise((r) => setTimeout(r, 600));
+  await assert.rejects(c.setStops!({ sym: 'SOL', side: 'sell', size: 1, tp: 105, sl: 95, tpId: 'tp-0', slId: 'sl-0' }), /Position not found/);
+  await c.connect();
+  try {
+    await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'market', slippageBps: 300, clientId: 'open-1' });
+    await c.setStops!({ sym: 'SOL', side: 'sell', size: 1, tp: 105, sl: 95, tpId: 'tp-1', slId: 'sl-1' });
+    assert.deepEqual(c.state()!.orders.map((o) => [o.ref, o.trigger]), [['tp-1', 105], ['sl-1', 95]]);
+    quote(104.9);
+    await tick();
+    assert.equal(fills.length, 1, 'under the target: nothing fires');
+    quote(105.1);
+    await tick();
+    assert.deepEqual(fills.at(-1), { ...fills.at(-1), orderRef: 'tp-1', side: 'sell' });
+    assert.deepEqual(acct.positions, []);
+    await c.cancelStop!('SOL', 'sl-1');
+    assert.equal(c.state()!.orders.length, 0);
+
+    quote(100);
+    await c.place({ sym: 'SOL', side: 'buy', size: 1, type: 'market', slippageBps: 300, clientId: 'open-2' });
+    await c.setStops!({ sym: 'SOL', side: 'sell', size: 1, tp: 105, sl: 95, tpId: 'tp-2', slId: 'sl-2' });
+    quote(94.9);
+    await tick();
+    assert.equal(fills.at(-1)!.orderRef, 'sl-2');
+    assert.deepEqual(acct.positions, []);
+  } finally {
+    c.close();
+  }
 });
 
 import { api, ApiError } from '../web/src/api.ts';
