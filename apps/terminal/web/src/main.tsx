@@ -35,6 +35,9 @@ function Shell() {
     e.preventDefault();
     go(to);
   };
+  // Phones and tablets: the pages live in a drawer (a modal <dialog>) opened from the menu button.
+  const drawer = useRef<HTMLDialogElement>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const feeds = markets?.[0]?.venues.map((v) => ({ venue: v.venue, live: markets.every((m) => m.venues.find((x) => x.venue === v.venue)?.live) })) ?? [];
   const live = config?.mode === 'live';
   const today = account ? account.day.equity - account.day.startEquity : 0;
@@ -74,6 +77,19 @@ function Shell() {
   return (
     <div className={`app${page.path === '/' ? ' app-terminal' : ''}`}>
       <header className="topbar">
+        <button
+          type="button"
+          className="nav-burger"
+          aria-label="Menu"
+          aria-controls="nav-drawer"
+          aria-expanded={drawerOpen}
+          onClick={() => {
+            drawer.current?.showModal();
+            setDrawerOpen(true);
+          }}
+        >
+          <MenuIcon />
+        </button>
         <a className="topbar-logo" href="/" onClick={link('/')} aria-label="Flume, Trade">
           <FlumeLogo height={22} className="logo-full" />
           <FlumeLogo variant="icon" height={26} className="logo-mark" />
@@ -155,6 +171,52 @@ function Shell() {
           )}
         </div>
       </header>
+
+      <dialog id="nav-drawer" ref={drawer} className="nav-drawer" aria-label="Menu" onClose={() => setDrawerOpen(false)} onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}>
+        {/* The body fills the dialog, so a click on the dialog itself can only be on the backdrop beside it. */}
+        <div className="drawer-body">
+          <div className="drawer-head">
+            <FlumeLogo height={20} />
+            <button type="button" className="drawer-close" aria-label="Close menu" onClick={() => drawer.current?.close()}>
+              <CloseIcon />
+            </button>
+          </div>
+          <nav className="drawer-nav" aria-label="Terminal">
+            {PAGES.map((p) => {
+              const Icon = PAGE_ICON[p.path]!;
+              return (
+                <a
+                  key={p.path}
+                  href={p.path}
+                  aria-current={p === page ? 'page' : undefined}
+                  onClick={(e) => {
+                    link(p.path)(e);
+                    drawer.current?.close();
+                  }}
+                >
+                  <Icon />
+                  {p.label}
+                </a>
+              );
+            })}
+          </nav>
+          {account && (
+            <div className="drawer-foot">
+              <div>
+                <span>Equity</span>
+                <b className="num">{fmtUsd(account.equityUsd)}</b>
+              </div>
+              <div>
+                <span>Today (UTC)</span>
+                <b className={`num ${today > 0.005 ? 'up' : today < -0.005 ? 'down' : ''}`}>
+                  {today > 0.005 ? '+' : today < -0.005 ? '-' : ''}
+                  {fmtUsd(Math.abs(today))}
+                </b>
+              </div>
+            </div>
+          )}
+        </div>
+      </dialog>
 
       {killed && (
         <div className="stopped-banner" role="alert">
@@ -277,6 +339,15 @@ const icon = (d: string) => () => (
 );
 const StopIcon = icon('M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 8h4.5');
 const CheckIcon = icon('M3.25 8.5 6.5 11.5l6.25-7');
+const MenuIcon = icon('M2.75 4.25h10.5M2.75 8h10.5M2.75 11.75h10.5');
+const CloseIcon = icon('M4 4l8 8M12 4l-8 8');
+const PAGE_ICON: Record<string, ReturnType<typeof icon>> = {
+  '/': icon('M2.75 13.25h10.5M3.5 10.75l3-3.5 2.5 2 3.5-4.5'),
+  '/agentic': icon('M12.25 8a4.25 4.25 0 1 1-8.5 0 4.25 4.25 0 0 1 8.5 0zM8 1.75v2.5M8 11.75v2.5M1.75 8h2.5M11.75 8h2.5'),
+  '/venues': icon('M6.75 9.25l2.5-2.5M7.25 4.75l1-1a2.47 2.47 0 0 1 3.5 3.5l-1 1M8.75 11.25l-1 1a2.47 2.47 0 0 1-3.5-3.5l1-1'),
+  '/risk': icon('M8 1.75l5 1.75v4c0 3-2.1 5.4-5 6.75C5.1 12.9 3 10.5 3 7.5v-4z'),
+  '/activity': icon('M5.75 4h7.5M5.75 8h7.5M5.75 12h7.5M2.75 4h.5M2.75 8h.5M2.75 12h.5'),
+};
 const WalletIcon = icon('M2 5.25A1.5 1.5 0 0 1 3.5 3.75h9A1.5 1.5 0 0 1 14 5.25v6.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.75zM14 7.25h-2.75a1.25 1.25 0 0 0 0 2.5H14M4 3.75l6.5-2v2');
 const CopyIcon = icon('M5.75 5.75h7.5v7.5h-7.5zM10.25 5.75v-3h-7.5v7.5h3');
 const ExternalIcon = icon('M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.25 9.5v3.75h-8.5v-8.5H6.5');
