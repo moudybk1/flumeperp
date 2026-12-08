@@ -378,7 +378,7 @@ export function AgentSetup() {
       {current === 0 && (
         <MarketStep
           s={s}
-          intro="Pick a market. The agent reads its D1, H4 and H1 trends, the AI sums them up, then you set up the trade."
+          intro={`Pick a market. The agent reads its D1, H4 and H1 trends, ${read?.source === 'model' ? 'the AI sums them up' : 'its rules sum them up'}, then you set up the trade.`}
           meaning={(r) => (r.market === 'mixed' ? 'For the agent: neither bias trades until D1 and H4 agree.' : `For the agent: a ${r.market === 'bullish' ? 'long' : 'short'} bias can trade from the start; the other side waits.`)}
           next={() => setStep(1)}
         />
@@ -489,10 +489,10 @@ export function AgentSetup() {
               <Line k="Session target" v={targetN > 0 ? `+${fmtUsd(targetN)}` : 'Off'} tone={targetN > 0 ? 'up' : undefined} />
               <Line k="Session length" v={hours(Number(session))} />
               <Line k="Fees per scalp, at most" v={Number.isFinite(sizeN) ? fmtUsd((sizeN * 2 * taker) / 10_000) : '—'} />
-              <Line k="AI governor" v={governor} />
+              <Line k="Size review" v={governor} />
             </>
           }
-          note="Flume's server watches each scalp's stop and target every second and closes at market, so they hold while the server runs. A scalp never risks more than the loss limit left. The AI only sizes the next scalps; it never places an order."
+          note={`Flume's server watches each scalp's stop and target every second and closes at market, so they hold while the server runs. A scalp never risks more than the loss limit left. ${read?.source === 'model' ? 'The AI only sizes the next scalps; it never places an order.' : 'The size of the next scalps follows fixed rules.'}`}
         />
       )}
 
@@ -502,7 +502,7 @@ export function AgentSetup() {
           label="Start Agent"
           onEdit={() => setStep(2)}
           onStart={() => run.start({ sym, bias, frame, venue, sizeUsd: sizeN, lossLimitUsd: lossN, profitTargetUsd: targetN, hours: Number(session), leverage: lev })}
-          intro={`The agent reads D1 and H4 and, while both point ${want}, scalps your ${bias} on the ${frame} chart, one position at a time, until the session is down ${fmtUsd(lossN)}${targetN > 0 ? ` or up ${fmtUsd(targetN)}` : ''}, or after ${hours(Number(session))}. The AI reviews the size every 15 minutes. You can stop it from the Agentic page at any time.`}
+          intro={`The agent reads D1 and H4 and, while both point ${want}, scalps your ${bias} on the ${frame} chart, one position at a time, until the session is down ${fmtUsd(lossN)}${targetN > 0 ? ` or up ${fmtUsd(targetN)}` : ''}, or after ${hours(Number(session))}. ${read?.source === 'model' ? 'The AI reviews' : 'Rules review'} the size every 15 minutes. You can stop it from the Agentic page at any time.`}
           rows={[
             ['Market', `${sym}, ${bias} bias`],
             ['Each scalp', `${fmtUsd(sizeN)}${price ? ` ≈ ${fmtSize(sizeN / price)} ${sym}` : ''}`],
@@ -512,7 +512,7 @@ export function AgentSetup() {
             ['Session loss limit', `−${fmtUsd(lossN)}`],
             ['Session target', targetN > 0 ? `+${fmtUsd(targetN)}` : 'Off'],
             ['Session length', hours(Number(session))],
-            ['AI governor', governor],
+            ['Size review', governor],
           ]}
         />
       )}

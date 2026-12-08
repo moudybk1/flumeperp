@@ -28,7 +28,7 @@ export function VenuesPage() {
       {!live && (
         <p className="notice">
           This server runs in paper mode: real books from both venues, simulated fills, a {fmtUsd(config?.paperBalanceUsd ?? 1000).replace('.00', '')} paper balance on each venue. No keys needed: open
-          Trade or Delta-neutral and start.
+          Trade or Agentic and start.
         </p>
       )}
       <div className="grid-2">

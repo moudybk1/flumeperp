@@ -55,7 +55,7 @@ export function TwapSetup() {
       {current === 0 && (
         <MarketStep
           s={s}
-          intro="Pick a market. Flume reads its D1, H4 and H1 trends and the AI sums them up, then you set up the TWAP."
+          intro={`Pick a market. Flume reads its D1, H4 and H1 trends and ${s.read?.source === 'model' ? 'the AI sums' : 'its rules sum'} them up, then you set up the TWAP.`}
           meaning={(r) => (r.market === 'mixed' ? 'For a TWAP: no clear trend on D1 and H4 to lean on either way.' : `For a TWAP: a ${r.market === 'bullish' ? 'buy' : 'sell'} goes with D1 and H4; the other side goes against them.`)}
           next={() => setStep(1)}
         />

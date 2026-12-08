@@ -67,7 +67,7 @@ export function PairSetup() {
       {current === 0 && (
         <MarketStep
           s={s}
-          intro="Pick a market. A pair earns the funding gap between the venues, so its funding matters most; the AI read shows what the price is doing meanwhile."
+          intro="Pick a market. A pair earns the funding gap between the venues, so its funding matters most; the market read shows what the price is doing meanwhile."
           meaning={() => 'For a pair: both sides are held, so the trend matters less than the funding gap below.'}
           next={() => setStep(1)}
         >
