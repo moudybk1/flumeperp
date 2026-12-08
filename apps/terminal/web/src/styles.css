@@ -269,25 +269,33 @@ h1, h2, h3, p, ol, ul { margin: 0; }
 .mode-pill.is-paper { color: var(--flume-warn); background: var(--flume-warn-soft); border-color: var(--flume-warn-border); }
 @keyframes live-ping { 0% { transform: scale(1); opacity: 0.7; } 70%, 100% { transform: scale(2.8); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .mode-pill.is-live i::after { animation: none; } }
-/* Paper / Mainnet: a recessed track the height of the other top-bar controls, and a thumb tinted with the mode on
-   show. The thumb slides across while the other server loads. */
-.mode-toggle { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; height: 32px; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--ground); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45); }
-.mode-thumb { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border: 1px solid var(--flume-warn-border); border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.16) linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0) 70%); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 10px -4px rgba(0, 0, 0, 0.6); transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1), background-color 380ms, border-color 380ms; }
-.mode-toggle.on-live .mode-thumb { transform: translateX(100%); border-color: var(--flume-ok-border); background-color: rgba(22, 199, 132, 0.15); }
-.mode-opt { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border-radius: var(--radius-sm); color: var(--flume-text-muted); font: 600 12.5px var(--font-ui); letter-spacing: 0.01em; text-decoration: none; white-space: nowrap; cursor: default; transition: color 240ms; }
-.mode-opt i { position: relative; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.45; transition: background-color 240ms, opacity 240ms; }
-a.mode-opt { cursor: pointer; }
-a.mode-opt:hover { color: var(--flume-text-secondary); }
-a.mode-opt.is-paper:hover i { background: var(--flume-warn); opacity: 0.85; }
-a.mode-opt.is-live:hover i { background: var(--flume-ok); opacity: 0.85; }
-a.mode-opt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.mode-toggle.on-paper .is-paper { color: var(--flume-warn); }
-.mode-toggle.on-live .is-live { color: var(--flume-ok); }
-.mode-toggle.on-paper .is-paper i, .mode-toggle.on-live .is-live i { opacity: 1; }
-.mode-toggle.on-live span.is-live i::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: currentColor; animation: live-ping 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+/* Paper / Mainnet: the mode on show as a button the height of the other top-bar controls; its menu (a popover in
+   the top layer, placed under it on open) offers the other server. */
+.mode-btn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px 0 11px; border: 1px solid; border-radius: var(--radius-md); font: 600 12.5px var(--font-ui); letter-spacing: 0.01em; white-space: nowrap; cursor: pointer; transition: border-color var(--ease-fast), background var(--ease-fast); }
+.mode-btn.is-paper { color: var(--flume-warn); background: var(--flume-warn-soft); border-color: var(--flume-warn-border); }
+.mode-btn.is-live { color: var(--flume-ok); background: var(--flume-ok-soft); border-color: var(--flume-ok-border); }
+.mode-btn:hover { border-color: currentColor; }
+.mode-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.mode-btn .chev { color: inherit; opacity: 0.75; transition: rotate 200ms var(--ease-fast); }
+.mode-menu:has(.mode-pop:popover-open) .chev { rotate: 180deg; }
+.mode-btn i, .mode-item i { position: relative; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.mode-btn.is-live i::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: currentColor; animation: live-ping 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+.mode-pop { inset: auto; margin: 0; width: min(280px, calc(100vw - 16px)); padding: 6px; white-space: normal; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--flume-surface-elevated); color: var(--flume-text); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 18px 40px -14px rgba(0, 0, 0, 0.75); opacity: 0; translate: 0 -4px; transition: opacity 140ms, translate 200ms var(--ease-fast), overlay 200ms allow-discrete, display 200ms allow-discrete; }
+.mode-pop:popover-open { display: grid; gap: 2px; opacity: 1; translate: 0; }
+@starting-style { .mode-pop:popover-open { opacity: 0; translate: 0 -4px; } }
+.mode-item { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--flume-text); text-decoration: none; cursor: default; }
+.mode-item i { margin-top: 6px; }
+.mode-item.is-paper i { background: var(--flume-warn); }
+.mode-item.is-live i { background: var(--flume-ok); }
+.mode-item b { display: block; font-size: 13px; font-weight: 600; }
+.mode-item small { display: block; margin-top: 3px; color: var(--flume-text-muted); font-size: 12px; line-height: 1.4; }
+.mode-item svg { width: 14px; height: 14px; margin-top: 2px; color: var(--flume-text-secondary); }
+a.mode-item { cursor: pointer; transition: background var(--ease-fast); }
+a.mode-item:hover, a.mode-item:focus-visible { background: var(--flume-surface-hover); outline: none; }
+a.mode-item:focus-visible { box-shadow: inset 0 0 0 1px var(--flume-accent); }
 @media (prefers-reduced-motion: reduce) {
-  .mode-thumb, .mode-opt, .mode-opt i { transition: none; }
-  .mode-toggle.on-live span.is-live i::after { animation: none; }
+  .mode-pop, .mode-btn .chev { transition: none; }
+  .mode-btn.is-live i::after { animation: none; }
 }
 
 .topbar-stat { display: grid; gap: 1px; line-height: 1.25; text-align: right; cursor: default; }
@@ -872,9 +880,8 @@ a.mode-opt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
   /* Phones: Kill keeps its icon and label for screen readers; the wallet's address lives in its menu. */
   .kill-btn { width: 34px; padding: 0; justify-content: center; }
   .kill-btn span { display: none; }
-  /* The Paper / Mainnet toggle needs the room: the mark stands in for the wordmark, and its segments tighten. */
+  /* The Paper / Mainnet button needs the room: the mark stands in for the wordmark. */
   .topbar-logo .logo-full { display: none; }
-  .mode-opt { gap: 6px; padding: 0 9px; }
 }
 .topbar-logo .logo-mark { display: none; }
 @media (max-width: 520px) { .topbar-logo .logo-mark { display: block; } }

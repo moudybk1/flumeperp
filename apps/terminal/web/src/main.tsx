@@ -2,7 +2,7 @@ import '@fontsource-variable/schibsted-grotesk/wght.css';
 import '@fontsource-variable/azeret-mono/wght.css';
 import './wallet-adapter.css';
 import './styles.css';
-import { StrictMode, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { StrictMode, useEffect, useRef, useState, type MouseEvent, type ToggleEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FlumeLogo } from './flume-logo.tsx';
 import { api, fmtUsd, shortAddr, VENUE_NAMES, type Me } from './api.ts';
@@ -44,18 +44,19 @@ function Shell() {
 
   // The other mode runs on its own server. Paper to live is the move that can cost money: confirm it first.
   const switchUrl = config?.switchUrl;
-  const [leaving, setLeaving] = useState(false); // the thumb slides across while the other server loads
-  useEffect(() => {
-    const back = (e: PageTransitionEvent) => e.persisted && setLeaving(false); // restored from the back-forward cache
-    addEventListener('pageshow', back);
-    return () => removeEventListener('pageshow', back);
-  }, []);
   function switchMode(e: MouseEvent<HTMLAnchorElement>) {
     if (!live && !confirm('Switch to mainnet? Orders there trade real funds on your own Pacifica and Phoenix accounts.')) return e.preventDefault();
     e.currentTarget.href = new URL(location.pathname + location.search, switchUrl!).href; // same page and market over there
-    setLeaving(true);
   }
-  const shown = leaving ? (live ? 'paper' : 'live') : config?.mode;
+  // The menu lives in the top layer: put it under its button each time it opens, inside the window.
+  const modeBtn = useRef<HTMLButtonElement>(null);
+  function placeModeMenu(e: ToggleEvent<HTMLDivElement>) {
+    const b = modeBtn.current?.getBoundingClientRect();
+    if (e.newState !== 'open' || !b) return;
+    const w = Math.min(280, innerWidth - 16); // the menu's CSS width: it is not laid out yet before it opens
+    e.currentTarget.style.top = `${b.bottom + 6}px`;
+    e.currentTarget.style.left = `${Math.min(Math.max(8, b.right - w), innerWidth - w - 8)}px`; // right-aligned to the button
+  }
 
   const [killing, setKilling] = useState(false);
   async function kill() {
@@ -87,23 +88,37 @@ function Shell() {
         <div className="topbar-right">
           {config &&
             (switchUrl ? (
-              // Paper and mainnet run on their own servers: the mode not shown here is a link to the other one.
-              <div className={`mode-toggle on-${shown}`} role="group" aria-label="Trading mode">
-                <span className="mode-thumb" aria-hidden="true" />
-                {(['paper', 'live'] as const).map((m) =>
-                  m === config.mode ? (
-                    <span key={m} className={`mode-opt is-${m}`} aria-current="true" title={m === 'live' ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
-                      <i aria-hidden="true" />
-                      {MODE_LABEL[m]}
-                    </span>
-                  ) : (
-                    <a key={m} className={`mode-opt is-${m}`} href={switchUrl} onClick={switchMode} title={m === 'live' ? 'Switch to mainnet: real funds' : 'Switch to paper trading'}>
-                      <i aria-hidden="true" />
-                      {MODE_LABEL[m]}
-                    </a>
-                  ),
-                )}
-              </div>
+              // Paper and mainnet run on their own servers: the mode not on show here is a link to the other one.
+              <span className="mode-menu">
+                <button ref={modeBtn} type="button" className={`mode-btn is-${config.mode}`} popoverTarget="mode-pop" aria-label={`Trading mode: ${MODE_LABEL[config.mode]}. Switch mode`}>
+                  <i aria-hidden="true" />
+                  {MODE_LABEL[config.mode]}
+                  <Chevron />
+                </button>
+                <div id="mode-pop" className="mode-pop" popover="auto" onBeforeToggle={placeModeMenu}>
+                  {(['live', 'paper'] as const).map((m) => {
+                    const body = (
+                      <>
+                        <i aria-hidden="true" />
+                        <span>
+                          <b>{MODE_LABEL[m]}</b>
+                          <small>{MODE_NOTE[m]}</small>
+                        </span>
+                        {m === config.mode && <CheckIcon />}
+                      </>
+                    );
+                    return m === config.mode ? (
+                      <span key={m} className={`mode-item is-${m}`} aria-current="true">
+                        {body}
+                      </span>
+                    ) : (
+                      <a key={m} className={`mode-item is-${m}`} href={switchUrl} onClick={switchMode}>
+                        {body}
+                      </a>
+                    );
+                  })}
+                </div>
+              </span>
             ) : (
               <span className={`mode-pill is-${config.mode}`} title={live ? 'Mainnet: real funds on your own venue accounts' : 'Real books from both venues, simulated fills'}>
                 <i aria-hidden="true" />
@@ -253,6 +268,7 @@ function WalletMenu({ wallet }: { wallet: string }) {
 }
 
 const MODE_LABEL = { paper: 'Paper', live: 'Mainnet' } as const;
+const MODE_NOTE = { paper: 'Live books, simulated fills, no keys needed.', live: 'Real funds on your own Pacifica and Phoenix accounts.' } as const;
 
 const icon = (d: string) => () => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -260,6 +276,7 @@ const icon = (d: string) => () => (
   </svg>
 );
 const StopIcon = icon('M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5zM5.75 8h4.5');
+const CheckIcon = icon('M3.25 8.5 6.5 11.5l6.25-7');
 const WalletIcon = icon('M2 5.25A1.5 1.5 0 0 1 3.5 3.75h9A1.5 1.5 0 0 1 14 5.25v6.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.75zM14 7.25h-2.75a1.25 1.25 0 0 0 0 2.5H14M4 3.75l6.5-2v2');
 const CopyIcon = icon('M5.75 5.75h7.5v7.5h-7.5zM10.25 5.75v-3h-7.5v7.5h3');
 const ExternalIcon = icon('M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.25 9.5v3.75h-8.5v-8.5H6.5');
