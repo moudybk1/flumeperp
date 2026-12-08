@@ -86,7 +86,6 @@ const STEPS = [
     tag: 'Sign in',
     title: 'Sign with your wallet',
     text: 'Any Wallet Standard wallet works. Your wallet signs a message: no transaction, no fee, no funds moved.',
-    soon: true,
   },
   {
     tag: 'Connect',
@@ -97,13 +96,12 @@ const STEPS = [
   {
     tag: 'Route',
     title: 'Send one order',
-    text: 'Flume prices it on both books, fees included, and routes it to the cheapest venue. An Activity page with both quotes and the bps saved is coming soon.',
+    text: 'Flume prices it on both books, fees included, and routes it to the cheapest venue. The Activity page keeps both quotes and the bps saved.',
   },
   {
     tag: 'Control',
     title: 'Keep the Kill close',
     text: 'Every opening order clears one risk gate; closing orders are never blocked. One Kill cancels every order and closes every position on both venues.',
-    soon: true,
   },
 ];
 
@@ -117,9 +115,8 @@ const TRADERS = [
     who: 'Funding traders',
     text: 'Earn the Pacifica-Phoenix funding gap in one click, with one stop for both legs.',
     note: 'Before fees and price moves. Funding rates change every hour; a pair earns this only while the gap lasts.',
-    soon: true,
   },
-  { who: 'Size traders', text: 'TWAP across two Solana books, every slice routed.', soon: true },
+  { who: 'Size traders', text: 'TWAP across two Solana books, every slice routed.' },
   { who: 'Newcomers', text: 'Trade on real prices with play money first.' },
 ];
 
@@ -224,7 +221,6 @@ export default function Home() {
                   anchor={ME}
                   title="TWAP and hedged pairs"
                   set="slice:1"
-                  soon
                   tags={[
                     [A, 'Short', 'Funding higher'],
                     [B, 'Long', 'Funding lower', 'tag--on'],
@@ -244,7 +240,6 @@ export default function Home() {
                   anchor={GATE}
                   title="One limit, one Kill"
                   set="gauge:1,kill:1"
-                  soon
                   tags={[
                     [A, 'Venue A', 'Cancelled · closed'],
                     [B, 'Venue B', 'Cancelled · closed'],
@@ -301,7 +296,7 @@ export default function Home() {
                     Every order, cheapest venue, after fees. Routing decisions keep both venues&apos; all-in prices and
                     the bps saved for every order.
                   </p>
-                  <small>The Activity page that shows these records is coming soon.</small>
+                  <small>Every record is on the terminal&apos;s Activity page.</small>
                 </Callout>
                 <Callout
                   anchor={ME}
@@ -321,7 +316,6 @@ export default function Home() {
                   anchor={WARN}
                   title="Hard limits first"
                   set="gauge:0.7"
-                  soon
                   tags={[
                     [A, 'Venue A', 'Same limit'],
                     [B, 'Venue B', 'Same limit'],
@@ -434,7 +428,7 @@ export default function Home() {
             </div>
             <figcaption>
               Illustrative figures, not live data. Taker fees are each venue&apos;s published base rate, checked 7
-              December 2026. Delta-neutral, TWAP, Venues, Risk, Activity and Kill are coming soon.
+              December 2026.
             </figcaption>
           </figure>
         </section>
@@ -466,7 +460,6 @@ export default function Home() {
                 <li className="card" key={t.who}>
                   <span className="card-no">
                     Trader <i className="dash" aria-hidden="true" /> 0{i + 1}
-                    {t.soon && <Soon />}
                   </span>
                   <h3>{t.who}</h3>
                   <p>{t.text}</p>
@@ -533,7 +526,7 @@ export default function Home() {
             </li>
             <li>
               <h3>Route and control</h3>
-              <p>Every order to the cheaper venue. One Kill for both is coming soon.</p>
+              <p>Every order to the cheaper venue, and one Kill for both.</p>
             </li>
           </ol>
         </section>
@@ -558,9 +551,9 @@ export default function Home() {
           <nav aria-label="Get started">
             <h2>Get started</h2>
             <a href={LINKS.app}>Paper mode</a>
-            <a href={LINKS.demo}>Demo video</a>
+            {LINKS.demo !== '#' && <a href={LINKS.demo}>Demo video</a>}
             <a href={LINKS.github}>GitHub</a>
-            <a href={LINKS.x}>X</a>
+            {LINKS.x !== '#' && <a href={LINKS.x}>X</a>}
           </nav>
           <div className="footer-legal">
             <span>© 2026 Flume</span>

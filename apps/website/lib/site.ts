@@ -1,4 +1,4 @@
-// Every outbound link on the site. Replace the '#' values before launch.
+// Every outbound link on the site. A '#' link is left out of the footer until it has a real address.
 export const LINKS = {
   app: 'https://app.eflume.xyz', // hosted paper-mode terminal
   github: 'https://github.com/moudybk1/flumeperp', // public repository

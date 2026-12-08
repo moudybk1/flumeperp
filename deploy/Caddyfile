@@ -3,6 +3,14 @@
 # Where Caddy already serves other sites, this file goes in /etc/caddy/conf.d/flume.caddy.
 
 eflume.xyz {
+	# Next.js inlines its hydration scripts and the page sets inline styles, hence 'unsafe-inline'.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+	}
 	reverse_proxy 127.0.0.1:3000
 }
 
@@ -11,6 +19,8 @@ www.eflume.xyz {
 }
 
 app.eflume.xyz {
+	# The terminal sets its own CSP and frame headers; HTTPS-only is Caddy's to say.
+	header Strict-Transport-Security "max-age=31536000"
 	# The web bundle is ~1.5 MB of JavaScript. Only these types are compressed, so the live
 	# stream (text/event-stream) is never held back by the encoder.
 	encode {

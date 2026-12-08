@@ -1,7 +1,7 @@
 // Flume terminal server: venue feeds, the HTTP API (05-API Part A), the live stream and the web app.
 // Boot order (Blueprint p.8): config, database, feeds, sessions, HTTP, restore, shutdown.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { config } from './config.ts';
 import { all, db, run } from './db.ts';
@@ -188,13 +188,27 @@ const TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.map': 'application/json',
 };
+/**
+ * index.html with /dist/main.js and main.css stamped with their build time: they are the only bundle files without a
+ * hash in their name (esbuild hashes the chunks and fonts), so a deploy reaches every browser on its next page load.
+ */
+async function stampedIndex(html: Buffer) {
+  let s = html.toString();
+  for (const f of ['main.js', 'main.css']) {
+    const v = await stat(join(WEB, 'dist', f)).then((st) => Math.round(st.mtimeMs).toString(36), () => null);
+    if (v) s = s.replace(`/dist/${f}"`, `/dist/${f}?v=${v}"`);
+  }
+  return s;
+}
 async function serveStatic(path: string, res: ServerResponse) {
   const asset = path.startsWith('/dist/') || path === '/favicon.svg';
   const file = asset ? normalize(join(WEB, path)) : join(WEB, 'index.html'); // unknown paths: the single-page app
   if (!file.startsWith(WEB + '/')) return json(res, 404, { error: 'not_found', message: 'Not found.' });
+  // Bundle files never change under one URL (hashed or stamped); source maps and the favicon are not, so they expire.
+  const cacheControl = path.startsWith('/dist/') && !path.endsWith('.map') ? 'public, max-age=31536000, immutable' : asset ? 'public, max-age=300' : 'no-cache';
   try {
-    const body = await readFile(file);
-    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': asset ? 'public, max-age=300' : 'no-cache' });
+    const body = asset ? await readFile(file) : await stampedIndex(await readFile(file));
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': cacheControl });
     res.end(body);
   } catch {
     if (!asset) return json(res, 503, { error: 'unavailable', message: 'The web app is not built. Run npm run build:web.' });
