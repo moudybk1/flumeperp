@@ -8,6 +8,7 @@ import { getJson } from './feed.ts';
 import { VenueError, type AccountState, type OpenOrder, type OrderRequest, type VenueClient, type VenueFill } from './types.ts';
 
 const REST = { mainnet: 'https://api.pacifica.fi/api/v1', testnet: 'https://test-api.pacifica.fi/api/v1' };
+const TRANSFERS = new Set(['deposit', 'deposit_release', 'withdraw', 'subaccount_transfer', 'payout']); // money in or out, not trading
 
 export const sortKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
@@ -239,9 +240,9 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
     onFill(cb) {
       listeners.push(cb);
     },
-    // Balance history without trades lists deposit, deposit_release, withdraw, subaccount_transfer and payout. The sign
-    // comes from the type (the docs do not give the amount's); deposit_release only moves a deposit already counted.
-    // The order of pages is not documented either: newest first stops at the first page older than `sinceMs`.
+    // Balance history without trades, newest first. Each amount is signed and is what the event moved into the balance
+    // (read off mainnet, 2026-12-08): a withdraw is negative, a subaccount_transfer either way, and a deposit over the
+    // venue's cap lands in pending_balance until a later deposit_release moves the rest in.
     async transfers(sinceMs) {
       let usd = 0;
       let cursor = '';
@@ -249,14 +250,9 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
         const r = await pacificaGet(o.network, `/account/balance/history?account=${o.wallet}&start_time=${sinceMs}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, true);
         const rows: any[] = Array.isArray(r?.data) ? r.data : [];
         for (const x of rows) {
-          if (Number(x.created_at) < sinceMs) continue;
-          const a = Math.abs(Number(x.amount));
-          if (x.event_type === 'deposit' || x.event_type === 'payout') usd += a;
-          else if (x.event_type === 'withdraw') usd -= a;
-          else if (x.event_type === 'subaccount_transfer') usd += Number(x.amount); // either way: only its sign can tell
+          if (Number(x.created_at) >= sinceMs && TRANSFERS.has(x.event_type)) usd += Number(x.amount);
         }
-        const newestFirst = rows.length < 2 || Number(rows[0].created_at) >= Number(rows[rows.length - 1].created_at);
-        if (!r?.has_more || !r.next_cursor || (newestFirst && Number(rows[rows.length - 1]?.created_at) < sinceMs)) break;
+        if (!r?.has_more || !r.next_cursor || Number(rows[rows.length - 1]?.created_at) < sinceMs) break;
         cursor = String(r.next_cursor);
       }
       if (!Number.isFinite(usd)) throw new VenueError('unavailable', 'Pacifica balance history is not readable.');
