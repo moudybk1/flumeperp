@@ -47,15 +47,18 @@ const onStep = (v: number, step: number, mode: 'floor' | 'round') => {
   return (n * step).toFixed(decimals(step));
 };
 
-/** Map a Pacifica error answer to a VenueError with Pacifica's own reason. */
-function venueError(status: number, body: any): VenueError {
+/**
+ * Map a Pacifica error answer to a VenueError with Pacifica's own reason. Only a signed request refused for its key
+ * is `revoked` (stored, never retried); any other 401/403 (a proxy, a rate guard) is passing, and retried.
+ */
+function venueError(status: number, body: any, signed: boolean): VenueError {
   const reason = String(body?.error ?? body?.message ?? `HTTP ${status}`);
   if (status === 429) return new VenueError('rate_limited', `Pacifica rate-limited the request: ${reason}`);
   if (status === 404 && /account not found/i.test(reason)) return new VenueError('no_account', reason);
-  if (status === 401 || status === 403 || /unauthori[sz]ed|verification failed|signer_invalid|signature_verification/i.test(`${reason} ${body?.error_id ?? ''}`)) {
+  if (signed && /verification failed|signer_invalid|signature_verification|invalid signature|agent/i.test(`${reason} ${body?.error_id ?? ''}`)) {
     return new VenueError('revoked', `Pacifica refused the agent key: ${reason}`);
   }
-  if (status >= 500) return new VenueError('unavailable', `Pacifica unreachable: ${reason}`);
+  if (status >= 500 || status === 401 || status === 403) return new VenueError('unavailable', `Pacifica unreachable: ${reason}`);
   return new VenueError('rejected', `Pacifica: ${reason}`);
 }
 
@@ -67,7 +70,7 @@ export async function pacificaPost(network: 'mainnet' | 'testnet', path: string,
     throw new VenueError('unavailable', `Pacifica unreachable: ${(e as Error).message}`);
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || data?.success === false) throw venueError(res.status, data);
+  if (!res.ok || data?.success === false) throw venueError(res.status, data, true);
   return data?.data ?? data; // success answers come wrapped or bare
 }
 
@@ -79,7 +82,7 @@ async function pacificaGet(network: 'mainnet' | 'testnet', path: string) {
     throw new VenueError('unavailable', `Pacifica unreachable: ${(e as Error).message}`);
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || data?.success === false) throw venueError(res.status, data);
+  if (!res.ok || data?.success === false) throw venueError(res.status, data, false);
   return data?.data ?? data;
 }
 
@@ -206,7 +209,9 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       return { ref: r.clientId, status: 'resting' };
     },
     async cancel(sym, ref) {
-      await post('/orders/cancel', 'cancel_order', { symbol: sym, client_order_id: ref });
+      // An order placed outside Flume has no client id: its ref is Pacifica's own order id.
+      const external = last?.orders.find((x) => x.ref === ref)?.external;
+      await post('/orders/cancel', 'cancel_order', external ? { symbol: sym, order_id: Number(ref) } : { symbol: sym, client_order_id: ref });
     },
     async cancelAll() {
       await post('/orders/cancel_all', 'cancel_all_orders', { all_symbols: true, exclude_reduce_only: false });

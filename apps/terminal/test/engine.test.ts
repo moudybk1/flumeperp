@@ -252,3 +252,53 @@ test('smart money: a Nansen perp-screener row, its lean, and the rule read that 
   assert.match(ruleRead('SOL', t, 'bullish', sm), /lines up on all three\. Smart money leans long, with 75% of its open notional long\.$/);
   assert.doesNotMatch(ruleRead('SOL', t, 'bullish'), /Smart money/);
 });
+
+// ── QA group B: venue clients ─────────────────────────────────────────────────
+import { pacificaLive, pacificaPost, pacificaRead } from '../server/venues/pacifica-live.ts';
+import { VenueError } from '../server/venues/types.ts';
+
+/** Answer every Pacifica request from `reply`, keeping the requests made. */
+function stubFetch(reply: (url: string) => [number, unknown]) {
+  const real = globalThis.fetch;
+  const calls: { url: string; body: any }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+    const [status, body] = reply(String(url));
+    return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  return { calls, restore: () => (globalThis.fetch = real) };
+}
+
+test('Pacifica: an order placed outside Flume is cancelled by its order id, a Flume order by its client id', async () => {
+  const f = stubFetch((url) => [200, { success: true, data: url.includes('/orders?') ? [{ order_id: 42, symbol: 'SOL', side: 'bid', initial_amount: '1', price: '90' }, { order_id: 43, client_order_id: 'c-1', symbol: 'SOL', side: 'bid', initial_amount: '1', price: '90' }] : url.includes('/positions?') ? [] : {} }]);
+  try {
+    const c = pacificaLive({ network: 'testnet', wallet: 'W', agent: keypairFromSeed(new Uint8Array(32).fill(1)), builderCode: null });
+    const s = await c.refresh();
+    assert.deepEqual(s.orders.map((o) => [o.ref, o.external]), [['42', true], ['c-1', false]]);
+    await c.cancel('SOL', '42');
+    assert.equal(f.calls.at(-1)!.body.order_id, 42);
+    assert.equal(f.calls.at(-1)!.body.client_order_id, undefined);
+    await c.cancel('SOL', 'c-1');
+    assert.equal(f.calls.at(-1)!.body.client_order_id, 'c-1');
+  } finally {
+    f.restore();
+  }
+});
+
+test('Pacifica: only a signed request refused for its key revokes it; any other 401/403 is passing', async () => {
+  const code = (p: Promise<unknown>) => p.then(() => 'ok', (e: VenueError) => e.code);
+  let answer: [number, unknown] = [401, { success: false, error: 'Unauthorized' }];
+  const f = stubFetch(() => answer);
+  try {
+    assert.equal(await code(pacificaPost('testnet', '/orders/create', {})), 'unavailable');
+    assert.equal(await code(pacificaRead('testnet', '/account?account=W')), 'unavailable');
+    answer = [403, { success: false, error: 'Forbidden' }];
+    assert.equal(await code(pacificaPost('testnet', '/orders/create', {})), 'unavailable');
+    answer = [400, { success: false, error: 'Verification failed' }];
+    assert.equal(await code(pacificaPost('testnet', '/orders/create', {})), 'revoked');
+    assert.equal(await code(pacificaRead('testnet', '/account?account=W')), 'rejected', 'an unsigned read never revokes the key');
+  } finally {
+    f.restore();
+  }
+});
+
