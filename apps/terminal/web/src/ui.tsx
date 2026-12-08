@@ -124,7 +124,7 @@ export function Seg<T extends string>({
   label,
   className = '',
 }: {
-  options: { id: T; label: ReactNode }[];
+  options: { id: T; label: ReactNode; disabled?: boolean }[];
   value: T;
   onChange: (id: T) => void;
   label: string;
@@ -133,7 +133,7 @@ export function Seg<T extends string>({
   return (
     <div className={`seg ${className}`} role="group" aria-label={label}>
       {options.map((o) => (
-        <button key={o.id} type="button" aria-pressed={o.id === value} onClick={() => onChange(o.id)}>
+        <button key={o.id} type="button" aria-pressed={o.id === value} disabled={o.disabled} onClick={() => onChange(o.id)}>
           {o.label}
         </button>
       ))}

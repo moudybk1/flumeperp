@@ -267,7 +267,8 @@ export function MoneyField({ label, value, onChange, base, shares, shareLabel, e
 }) {
   const amount = (f: number) => (base ? Math.floor(base * f * 100) / 100 : NaN);
   const n = num(value);
-  const opts = [...(off ? [{ id: 'off', label: 'Off' }] : []), ...shares.map((f) => ({ id: String(f), label: `${+(f * 100).toFixed(1)}%` }))];
+  // No base (no equity yet, no size typed): a share of it is nothing, so those picks are off.
+  const opts = [...(off ? [{ id: 'off', label: 'Off' }] : []), ...shares.map((f) => ({ id: String(f), label: `${+(f * 100).toFixed(1)}%`, disabled: !base }))];
   const pressed = off && !(n > 0) ? 'off' : (shares.find((f) => amount(f) === n)?.toString() ?? '');
   return (
     <Field label={label} error={error} hint={hint}>
