@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { route, sweep, type VenueBook } from '../server/engine/router.ts';
 import { applyFill, newPaperVenue } from '../server/venues/paper.ts';
+import { spawnSync } from 'node:child_process';
 
 const book = (venue: VenueBook['venue'], bid: number, asks: [number, number][], takerFeeBps: number, tradable = true): VenueBook => ({
   venue,
@@ -259,4 +260,23 @@ test("a dead feed's last mid does not set the price limit (QA #1)", () => {
   const r = route('SOL', 'sell', 1, books, 150);
   assert.equal(r.chosen, 'phoenix');
   close(r.limit!, 140 * (1 - 0.015));
+});
+
+test('base58 refuses an over-long string before decoding it (QA #9)', () => {
+  const longest = b58encode(new Uint8Array(64).fill(255)); // a signature or secret key: 88 characters at most
+  assert.equal(longest.length, 88);
+  assert.equal(b58decode(longest).length, 64);
+  const t = performance.now();
+  assert.throws(() => b58decode('z'.repeat(60_000)), /not base58/);
+  assert.ok(performance.now() - t < 50, 'refused without decoding');
+});
+
+test('a non-numeric operator cap stops the server at startup (QA #8)', () => {
+  const config = new URL('../server/config.ts', import.meta.url).href;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(config)})`], {
+    env: { ...process.env, FLUME_MODE: 'paper', CAP_ORDER_USD: '1,000' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /CAP_ORDER_USD must be a plain number, got "1,000"/);
 });
