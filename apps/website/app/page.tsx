@@ -178,6 +178,12 @@ export default function Home() {
         {/* Scroll story: four scenes share one sticky stage over the WebGL canvas. */}
         <div className="story" data-story>
           <div className="stage">
+            {/* First, so the tags and callouts paint over the leader instead of under it */}
+            <svg className="leader" data-leader aria-hidden="true">
+              <line />
+              <rect width="10" height="10" />
+            </svg>
+
             <section className="scene scene--hero" id="top">
               <div className="scene-foot">
                 <Head as="h1" chip="Multi-venue terminal" a="One terminal" b="for Solana perps" />
@@ -343,11 +349,6 @@ export default function Home() {
                 </Callout>
               </div>
             </section>
-
-            <svg className="leader" data-leader aria-hidden="true">
-              <line />
-              <rect width="10" height="10" />
-            </svg>
           </div>
         </div>
 

@@ -277,10 +277,11 @@ export default function Motion() {
         const tick = () => {
           const time = tl.time();
 
-          const inStory = story.getBoundingClientRect().bottom > 56;
-          const light = (stage.light > 0.5 && inStory) || (!!footer && footer.getBoundingClientRect().top < 56);
+          const bottom = story.getBoundingClientRect().bottom;
+          const light = (stage.light > 0.5 && bottom > 56) || (!!footer && footer.getBoundingClientRect().top < 56);
           if ((root.dataset.theme === 'light') !== light) root.dataset.theme = light ? 'light' : 'dark';
-          root.classList.toggle('in-story', inStory);
+          // Clear glass only while the stage is pinned: once it scrolls away its headline slides up under the bar
+          root.classList.toggle('in-story', bottom > window.innerHeight);
 
           for (const b of blocks) {
             const shown = time >= b.from && time < b.to;

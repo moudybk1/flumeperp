@@ -690,7 +690,9 @@ main,
 
 .terminal-tabs {
   display: flex;
+  flex-wrap: wrap; /* tabs that do not fit drop to a second row, hidden, instead of being cut mid-word */
   gap: 20px;
+  height: 56px;
   margin: 0 auto 0 12px;
   padding: 0;
   overflow: hidden;
@@ -959,6 +961,7 @@ main,
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 18px; /* the height of a Coming soon tag, so every card's title starts on the same line */
 }
 
 .card-no .dash {
@@ -1165,6 +1168,13 @@ main,
   }
 }
 
+/* Below this the table (min 600px) and the route card (320px) no longer fit side by side: stack them */
+@media (max-width: 1040px) {
+  .terminal-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ── Small screens ─────────────────────────────────────────────────────── */
 
 @media (max-width: 760px) {
@@ -1202,10 +1212,6 @@ main,
 
   .terminal-bar > .num {
     display: none; /* the balance: the bar only has room for mode and Kill */
-  }
-
-  .terminal-body {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .traders {
