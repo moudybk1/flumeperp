@@ -42,6 +42,9 @@ const approved = new Map<number, boolean>(); // Pacifica builder approval, per u
 const builderPending = new Map<number, { message: string; data: { builder_code: string; max_fee_rate: string }; timestamp: number }>();
 const delegationPending = new Map<number, { purpose: 'delegate' | 'revoke'; messageBytes: Uint8Array; delegate: string; expires: number }>();
 const maxFeeRate = () => (config.pacificaBuilderFeeBps / 10_000).toString();
+// The approval's signed expiry_window: Pacifica's default, the one window its docs show working. Flume takes the
+// signature back for 5 s less, so a late one is refused here with a clear message instead of by Pacifica.
+const BUILDER_WINDOW_MS = 30_000;
 
 async function isBuilderApproved(wallet: string) {
   if (!config.pacificaBuilderCode) return false;
@@ -119,25 +122,30 @@ export const live = {
     return { code: config.pacificaBuilderCode, approved: ok, maxFeeRate: maxFeeRate() };
   },
 
-  /** The approve_builder_code message the wallet itself signs (agent_wallet null), valid 55 s. */
+  /** The approve_builder_code message the wallet itself signs (agent_wallet null), taken back for 25 s. */
   builderMessage(s: Session) {
     if (!config.pacificaBuilderCode) throw new LiveError(400, 'not_configured', 'This server has no Pacifica builder code.');
     const data = { builder_code: config.pacificaBuilderCode, max_fee_rate: maxFeeRate() };
     const timestamp = Date.now();
-    const message = signedMessage('approve_builder_code', data, timestamp);
+    const message = signedMessage('approve_builder_code', data, timestamp, BUILDER_WINDOW_MS);
     builderPending.set(s.user.id, { message, data, timestamp });
     return { message, maxFeeRate: data.max_fee_rate };
   },
 
   async builderSubmit(s: Session, signature: unknown) {
     const p = builderPending.get(s.user.id);
-    if (!p || Date.now() - p.timestamp > 55_000) throw new LiveError(400, 'expired', 'That approval expired. Try again.');
+    if (!p || Date.now() - p.timestamp > BUILDER_WINDOW_MS - 5_000) throw new LiveError(400, 'expired', 'That approval expired: sign within 25 seconds. Try again.');
     builderPending.delete(s.user.id);
     if (typeof signature !== 'string') throw new LiveError(400, 'bad_signature', 'The signature is not readable.');
-    const sig = b58decode(signature);
+    let sig: Uint8Array;
+    try {
+      sig = b58decode(signature);
+    } catch {
+      throw new LiveError(400, 'bad_signature', 'The signature is not readable.');
+    }
     if (!verifyEd25519(new TextEncoder().encode(p.message), sig, b58decode(s.user.wallet))) throw new LiveError(401, 'bad_signature', 'The signature does not match the wallet.');
     try {
-      await pacificaPost(config.pacificaNetwork, '/account/builder_codes/approve', { account: s.user.wallet, agent_wallet: null, signature, timestamp: p.timestamp, expiry_window: 30_000, ...p.data });
+      await pacificaPost(config.pacificaNetwork, '/account/builder_codes/approve', { account: s.user.wallet, agent_wallet: null, signature, timestamp: p.timestamp, expiry_window: BUILDER_WINDOW_MS, ...p.data });
     } catch (e) {
       throw new LiveError(400, 'rejected', (e as Error).message);
     }
