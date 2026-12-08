@@ -5,7 +5,7 @@ import { api, fmtDateTime, fmtPrice, fmtTime, fmtUsd, usePoll, VENUE_NAMES, VENU
 import { useApp } from '../store.tsx';
 import { Badge, Card, Market } from '../ui.tsx';
 import { PairCard, PairSetup } from './pairs.tsx';
-import { AgentSetup, Trend } from './setup.tsx';
+import { AgentSetup, SmartMoneyNote, Trend } from './setup.tsx';
 import { TwapCard, TwapSetup } from './twap.tsx';
 
 const icon = (d: ReactNode) => (
@@ -136,6 +136,7 @@ function AgentStrategy({ running, active, onPick }: CardProps) {
           <span className="muted">{read ? (read.source === 'model' ? `AI read · ${read.model}` : 'Rule read · no model set') : 'Reading…'}</span>
         </div>
         <p>{read?.sym === sel ? read.summary : 'Reading D1, H4 and H1…'}</p>
+        {read?.sym === sel && <SmartMoneyNote sm={read.smartMoney} />}
       </section>
       <ol className="strat-flow" aria-label="How it trades">
         <li>Trades only with D1 and H4</li>

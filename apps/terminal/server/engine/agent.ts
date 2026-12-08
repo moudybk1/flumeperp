@@ -160,6 +160,60 @@ const clean = (text: string) => {
 };
 const num = (v: number) => (v >= 100 ? v.toFixed(1) : v >= 1 ? v.toFixed(3) : v.toPrecision(4));
 
+// ── Smart money on Hyperliquid (Nansen) ──────────────────────────────────────
+/** Smart money's open perp positions in one market on Hyperliquid, and its net market buying over 24 h, in USD. */
+export type SmartMoney = { longsUsd: number; shortsUsd: number; longs: number; shorts: number; net24hUsd: number; lean: 'long' | 'short' | 'balanced' };
+
+/** Long or short once one side holds 60% of smart money's open notional; balanced otherwise. */
+export function leanOf(longsUsd: number, shortsUsd: number): SmartMoney['lean'] {
+  const share = longsUsd / (longsUsd + shortsUsd);
+  return share >= 0.6 ? 'long' : share <= 0.4 ? 'short' : 'balanced'; // NaN (nothing open): balanced
+}
+
+/** A perp-screener row (trader_type sm) as Flume reads it; shorts come signed negative. */
+export function smartMoneyOf(row: Record<string, unknown>): SmartMoney {
+  const n = (k: string) => Number(row[k]) || 0;
+  const longsUsd = Math.abs(n('current_smart_money_position_longs_usd'));
+  const shortsUsd = Math.abs(n('current_smart_money_position_shorts_usd'));
+  return { longsUsd, shortsUsd, longs: n('smart_money_longs_count'), shorts: n('smart_money_shorts_count'), net24hUsd: n('net_position_change'), lean: leanOf(longsUsd, shortsUsd) };
+}
+
+// One screener call (1 Nansen credit) covers every market for 15 minutes. A failure is logged and also kept for
+// 15 minutes, so a bad key or an outage costs one request per window, and the reads go on without it.
+let smart: { at: number; data: Promise<Map<string, SmartMoney>> } | null = null;
+async function loadSmartMoney(): Promise<Map<string, SmartMoney>> {
+  const now = Date.now();
+  const res = await fetch('https://api.nansen.ai/api/v1/perp-screener', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', apikey: config.nansenApiKey! },
+    body: JSON.stringify({
+      date: { from: new Date(now - 86_400_000).toISOString(), to: new Date(now).toISOString() },
+      filters: { trader_type: 'sm' },
+      order_by: [{ field: 'smart_money_volume', direction: 'DESC' }],
+      pagination: { page: 1, per_page: 200 },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`Nansen ${res.status}: ${(await res.text().catch(() => '')).slice(0, 160)}`);
+  const rows = ((await res.json()) as { data?: Record<string, unknown>[] }).data ?? [];
+  return new Map(rows.filter((r) => config.markets.includes(String(r.token_symbol))).map((r) => [String(r.token_symbol), smartMoneyOf(r)]));
+}
+/** Null without a key, after a failed call, or for a market Nansen does not list. */
+export async function smartMoney(sym: string): Promise<SmartMoney | null> {
+  if (!config.nansenApiKey) return null;
+  if (!smart || Date.now() - smart.at >= 15 * 60_000) {
+    smart = { at: Date.now(), data: loadSmartMoney().catch((e) => (console.error(`smart money: ${(e as Error).message}`), new Map())) };
+  }
+  return (await smart.data).get(sym) ?? null;
+}
+
+const usdShort = (v: number) => `$${Math.abs(v).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 })}`;
+const longShare = (s: SmartMoney) => Math.round((s.longsUsd / (s.longsUsd + s.shortsUsd || 1)) * 100);
+function smartMoneyLine(s: SmartMoney) {
+  const flow = s.net24hUsd >= 0 ? `bought ${usdShort(s.net24hUsd)} more than it sold` : `sold ${usdShort(s.net24hUsd)} more than it bought`;
+  return `Smart money on Hyperliquid (Nansen): ${usdShort(s.longsUsd)} long across ${s.longs} accounts, ${usdShort(s.shortsUsd)} short across ${s.shorts}; ${longShare(s)}% of its open notional is long, so it leans ${s.lean}. Over 24 h it ${flow}.`;
+}
+
 // ── The market read before a session ─────────────────────────────────────────
 /** One timeframe as the setup page draws it and the model reads it: recent closes, the close against the 20 EMA, the 20-bar range. */
 export type FrameRead = { closes: number[]; ema: number; distPct: number; slopePct: number; high: number; low: number };
@@ -174,6 +228,8 @@ export type Insight = {
   /** H1 points the same way as D1 and H4. */
   aligned: boolean;
   frames: Record<'d1' | 'h4' | 'h1', FrameRead>;
+  /** Null when the server has no Nansen key or Nansen did not answer. */
+  smartMoney: SmartMoney | null;
   summary: string;
   source: 'model' | 'rules';
   model: string | null;
@@ -182,6 +238,8 @@ export type Insight = {
 const READ_SYSTEM = `You write the market read on a trading app's setup page, before the user starts a scalping session on a perpetual.
 Use only the numbers given. Write 2 or 3 short sentences of plain English: the overall trend (bullish, bearish or mixed)
 from D1 and H4, what H1 adds (moving with that trend or pulling back), and the nearest levels from the ranges given.
+When a smart money line is given, add one sentence on how smart money on Hyperliquid is positioned and whether
+that agrees with the trend; it is another venue, so call it context, not a signal.
 No advice to buy or sell, no forecasts, no markdown, no emojis, no em dashes.`;
 
 export function frameOf(cs: Candle[]): FrameRead {
@@ -206,11 +264,16 @@ function frameLine(name: string, f: FrameRead, trend: Trend) {
   return `${name}: ${trend}; close ${num(f.closes.at(-1)!)}, ${f.distPct.toFixed(2)}% from the 20 EMA ${num(f.ema)}, which moved ${f.slopePct.toFixed(2)}% over 5 bars; 20-bar range ${num(f.low)} to ${num(f.high)}.`;
 }
 
-/** The read in one sentence when no model answers. */
-export function ruleRead(sym: string, t: { d1: Trend; h4: Trend; h1: Trend }, market: MarketRead) {
-  if (market === 'mixed') return `${sym} is mixed: D1 is ${t.d1}, H4 ${t.h4} and H1 ${t.h1}, so the higher timeframes do not agree yet.`;
-  if (t.h1 === market) return `${sym} is ${market} on D1, H4 and H1: the trend lines up on all three.`;
-  return `${sym} is ${market} on D1 and H4, while H1 is ${t.h1 === 'neutral' ? 'flat' : `${t.h1}, pulling back against it`}.`;
+/** The read in one or two sentences when no model answers. */
+export function ruleRead(sym: string, t: { d1: Trend; h4: Trend; h1: Trend }, market: MarketRead, sm: SmartMoney | null = null) {
+  const trend =
+    market === 'mixed'
+      ? `${sym} is mixed: D1 is ${t.d1}, H4 ${t.h4} and H1 ${t.h1}, so the higher timeframes do not agree yet.`
+      : t.h1 === market
+        ? `${sym} is ${market} on D1, H4 and H1: the trend lines up on all three.`
+        : `${sym} is ${market} on D1 and H4, while H1 is ${t.h1 === 'neutral' ? 'flat' : `${t.h1}, pulling back against it`}.`;
+  if (!sm) return trend;
+  return `${trend} Smart money on Hyperliquid ${sm.lean === 'balanced' ? 'is balanced' : `leans ${sm.lean}`}, with ${longShare(sm)}% of its open notional long.`;
 }
 
 /** D1, H4 and H1 by the trend rule, summed up by the model; one answer per market for ten minutes. */
@@ -219,19 +282,28 @@ export function readMarket(feeds: MarketFeed[], sym: string, price: number): Pro
   const hit = reads.get(sym);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;
   const data = (async (): Promise<Insight> => {
+    const smWait = smartMoney(sym); // in parallel with the charts
     const [d1, h4, h1] = await Promise.all((['1d', '4h', '1h'] as const).map((iv) => chart(feeds, sym, iv, 10 * 60_000)));
     const t = { d1: trendOf(d1!), h4: trendOf(h4!), h1: trendOf(h1!) };
     const market = marketRead(t.d1, t.h4);
     const frames = { d1: frameOf(d1!), h4: frameOf(h4!), h1: frameOf(h1!) };
-    const base = { sym, at: Date.now(), price, ...t, market, aligned: market !== 'mixed' && t.h1 === market, frames };
+    const sm = await smWait;
+    const base = { sym, at: Date.now(), price, ...t, market, aligned: market !== 'mixed' && t.h1 === market, frames, smartMoney: sm };
     try {
-      const facts = [`${sym} perpetual, price ${num(price)}.`, frameLine('D1', frames.d1, t.d1), frameLine('H4', frames.h4, t.h4), frameLine('H1', frames.h1, t.h1), `D1 and H4 together: ${market}.`].join('\n');
+      const facts = [
+        `${sym} perpetual, price ${num(price)}.`,
+        frameLine('D1', frames.d1, t.d1),
+        frameLine('H4', frames.h4, t.h4),
+        frameLine('H1', frames.h1, t.h1),
+        `D1 and H4 together: ${market}.`,
+        ...(sm ? [smartMoneyLine(sm)] : []),
+      ].join('\n');
       const summary = clean(await ask(READ_SYSTEM, facts, { effort: 'low', timeoutMs: 25_000 }));
       if (summary) return { ...base, summary, source: 'model', model: llmModel };
     } catch (e) {
       if (llmReady) console.error(`market read ${sym}: ${(e as Error).message}`);
     }
-    return { ...base, summary: ruleRead(sym, t, market), source: 'rules', model: null };
+    return { ...base, summary: ruleRead(sym, t, market, sm), source: 'rules', model: null };
   })();
   reads.set(sym, { at: Date.now(), data });
   data.catch(() => reads.delete(sym));
@@ -267,7 +339,7 @@ Priorities, in order:
 1. Protect the user's capital. When unsure, trade smaller.
 2. size_mult is between 0 and 1. 1 is the user's full size per scalp; 0 takes no new scalp until your next review. You can never trade bigger than the user set.
 3. Start from rules_proposal, which is what the fixed rules would set. Move away from it only for a reason you can state from the data. Raising size_mult is applied at most 0.25 per review.
-4. Trade smaller as the session's loss limit gets used up, when the bar range runs well above typical, when the user's side pays funding (funding_your_side_pays_hourly_pct above 0; below 0 it is paid), or when recent scalps have lost.
+4. Trade smaller as the session's loss limit gets used up, when the bar range runs well above typical, when the user's side pays funding (funding_your_side_pays_hourly_pct above 0; below 0 it is paid), when recent scalps have lost, or when smart_money_hyperliquid leans against the user's bias. That field is smart money's open positions on another venue (Hyperliquid, from Nansen), or null: context, never a reason on its own to raise size_mult.
 5. market must be the snapshot's market.
 
 The reason field is shown to the user, who may not be a trader. Write one or two plain sentences, at most 280 characters, with the figures behind the call. Address the user as you. Say funding is paid or received by your longs or shorts; never call it positive or negative. State facts from the snapshot only; never claim a move will happen. Do not use dashes as punctuation.
@@ -290,7 +362,9 @@ export async function govern(snap: GovernorSnapshot, prev: number): Promise<Revi
   };
   if (!llmReady) return fallback;
   try {
-    const user = JSON.stringify({ ...snap, rules_proposal: { size_mult: rule }, current_size_mult: prev });
+    const sm = await smartMoney(snap.market);
+    const smart_money_hyperliquid = sm && { long_usd: Math.round(sm.longsUsd), short_usd: Math.round(sm.shortsUsd), long_share_pct: longShare(sm), lean: sm.lean, net_bought_24h_usd: Math.round(sm.net24hUsd) };
+    const user = JSON.stringify({ ...snap, smart_money_hyperliquid, rules_proposal: { size_mult: rule }, current_size_mult: prev });
     const raw = firstJsonObject(await ask(GOVERNOR_SYSTEM, user, { schema: GOVERNOR_SCHEMA, effort: 'medium', timeoutMs: 90_000 }));
     if (String(raw.market).toUpperCase().match(/^[A-Z]+/)?.[0] !== snap.market) throw new Error('market mismatch');
     if (typeof raw.size_mult !== 'number' || !Number.isFinite(raw.size_mult) || typeof raw.reason !== 'string' || !raw.reason.trim()) throw new Error('schema');

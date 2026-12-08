@@ -166,7 +166,7 @@ test('sign-in: the message names the domain and nonce; base58 and base64 signatu
   assert.throws(() => auth.verifySignIn(c.nonce, b58encode(other.sign(new TextEncoder().encode(c.message)))), /does not match the wallet/);
 });
 
-import { clampSize, firstJsonObject, scalpExits, scalpSignal, trendOf, withMarket } from '../server/engine/agent.ts';
+import { clampSize, firstJsonObject, leanOf, ruleRead, scalpExits, scalpSignal, smartMoneyOf, trendOf, withMarket } from '../server/engine/agent.ts';
 test('agent rules: trend by the 20-bar EMA, a dip 2 ranges under it in an uptrend triggers a long, exits 3 ranges out', () => {
   const bar = (i: number, close: number, range = 1) => ({ time: i * 60, open: close, high: close + range / 2, low: close - range / 2, close, volume: 0 });
   const up = Array.from({ length: 60 }, (_, i) => bar(i, 100 + i * 0.1));
@@ -198,4 +198,23 @@ test('paper margin: each market at its own leverage, the account default for the
   const v = valuation(acct, () => null, 5); // marks fall back to entry: SOL $1,000 at 10x, BTC $500 at the default 5x
   close(v.available, 1000 - 100 - 100);
   close(v.gross, 1500);
+});
+
+test('smart money: a Nansen perp-screener row, its lean, and the rule read that mentions it', () => {
+  const sm = smartMoneyOf({
+    token_symbol: 'SOL',
+    current_smart_money_position_longs_usd: 6_000_000,
+    current_smart_money_position_shorts_usd: -2_000_000, // Nansen signs shorts negative
+    smart_money_longs_count: 40,
+    smart_money_shorts_count: 12,
+    net_position_change: -350_000,
+  });
+  assert.deepEqual(sm, { longsUsd: 6e6, shortsUsd: 2e6, longs: 40, shorts: 12, net24hUsd: -350_000, lean: 'long' });
+  assert.equal(leanOf(4, 6), 'short');
+  assert.equal(leanOf(5, 5), 'balanced');
+  assert.equal(leanOf(0, 0), 'balanced'); // nothing open
+  assert.equal(smartMoneyOf({}).lean, 'balanced'); // missing fields read as zero
+  const t = { d1: 'bullish', h4: 'bullish', h1: 'bullish' } as const;
+  assert.match(ruleRead('SOL', t, 'bullish', sm), /lines up on all three\. Smart money on Hyperliquid leans long, with 75% of its open notional long\.$/);
+  assert.doesNotMatch(ruleRead('SOL', t, 'bullish'), /Smart money/);
 });

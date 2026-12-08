@@ -1,7 +1,7 @@
 // Setup wizards for the Agentic page, after Monday's: read the market, pick a side, size it and its risk, review and
 // start. The shared steps live here with Agentic Trade's wizard; Delta-neutral's and TWAP's sit beside their cards.
 import { useState, type ChangeEvent, type CSSProperties, type ReactNode } from 'react';
-import { api, ApiError, fmtPrice, fmtSize, fmtUsd, usePoll, VENUE_NAMES, VENUES, type Insight, type MarketView, type PlanView, type Venue } from '../api.ts';
+import { api, ApiError, fmtCompactUsd, fmtPrice, fmtSize, fmtUsd, usePoll, VENUE_NAMES, VENUES, type Insight, type MarketView, type PlanView, type Venue } from '../api.ts';
 import { useApp } from '../store.tsx';
 import { Badge, Field, Seg, TokenIcon } from '../ui.tsx';
 
@@ -210,6 +210,35 @@ export function ReadNote({ sym, read, title = 'Market read', headline }: { sym: 
       </div>
       <b>{headline ?? (read.market === 'mixed' ? `${sym} is mixed: D1 and H4 disagree.` : `${sym} is ${read.market} on D1 and H4${read.aligned ? ', and H1 agrees' : ''}.`)}</b>
       <p>{read.summary}</p>
+    </section>
+  );
+}
+
+/** Smart money's open perp positions on Hyperliquid (Nansen): context from another venue, shown when the server has a key. */
+export function SmartMoneyNote({ sm }: { sm: Insight['smartMoney'] }) {
+  if (!sm) return null;
+  const long = (sm.longsUsd / (sm.longsUsd + sm.shortsUsd || 1)) * 100;
+  const t: Trend = sm.lean === 'long' ? 'bullish' : sm.lean === 'short' ? 'bearish' : 'neutral';
+  return (
+    <section className="smnote" aria-label="Smart money on Hyperliquid">
+      <div className="smhead">
+        <b>Smart money</b>
+        <span className="muted">Hyperliquid, by Nansen</span>
+        <span className={`trend ${t}`}>
+          <TrendIcon t={t} />
+          <span className="trend-label">{sm.lean === 'balanced' ? 'Balanced' : `Leans ${sm.lean}`}</span>
+        </span>
+      </div>
+      <span className="smbar" role="img" aria-label={`${Math.round(long)}% of smart money's open notional is long`}>
+        <i style={{ width: `${long}%` }} />
+      </span>
+      <div className="smfig num">
+        <span className="up" title={`${sm.longs} accounts net long`}>{fmtCompactUsd(sm.longsUsd)} long</span>
+        <span className="muted" title="Smart money's market buys minus its market sells over 24 hours">
+          24 h net {sm.net24hUsd >= 0 ? 'bought' : 'sold'} {fmtCompactUsd(Math.abs(sm.net24hUsd))}
+        </span>
+        <span className="down" title={`${sm.shorts} accounts net short`}>{fmtCompactUsd(sm.shortsUsd)} short</span>
+      </div>
     </section>
   );
 }
@@ -578,6 +607,7 @@ function ReadPanel({ sym, read, price, meaning }: { sym: string; read: Insight |
       <div className="readp-body">
         <div className="readp-main">
           <TrendTable read={read} />
+          <SmartMoneyNote sm={read.smartMoney} />
           <section className="airead" aria-label={read.source === 'model' ? 'AI read' : 'Rule read'}>
             <div>
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

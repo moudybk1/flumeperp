@@ -53,6 +53,8 @@ export const config = {
   alertWebhook: env.ALERT_WEBHOOK_URL || null,
   // A private server: only these wallets may sign in. Empty: anyone with a Solana wallet.
   allowedWallets: (env.ALLOWED_WALLETS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+  // Nansen: smart money's open perp positions on Hyperliquid, one more input to the market read and the governor.
+  nansenApiKey: env.NANSEN_API_KEY || null,
   // The agent's model: the market read before a session and the governor during it. No key: the rules answer.
   llm: {
     provider: env.LLM_PROVIDER === 'openai-compatible' ? ('openai-compatible' as const) : ('anthropic' as const),

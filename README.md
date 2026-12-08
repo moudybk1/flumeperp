@@ -122,6 +122,13 @@ Without an API key the agent runs on its fixed rules alone. To use a model, add 
 
 `LLM_DAILY_CAP` limits how many answers the server asks the model for in a day, 500 by default.
 
+### Smart money from Nansen
+
+With `NANSEN_API_KEY` set, the market read and the governor also see smart money's open perp positions on
+Hyperliquid: how much is long and short, and what it bought or sold over 24 hours. The read shows it under
+the trend table, and the governor may trade smaller when it leans against your bias, never bigger. It comes
+from one Nansen perp-screener call every 15 minutes for all markets (1 credit, so about 100 a day).
+
 ### Live trading
 
 Live mode starts only when `FLUME_MODE=live` and `ALLOW_REAL_FUNDS=yes` are both set, together with a
