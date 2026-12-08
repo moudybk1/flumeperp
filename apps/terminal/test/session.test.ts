@@ -175,3 +175,36 @@ test('daily loss: a zero equity read is no reading; Resume over the limit is ref
   await tick();
   assert.equal(s.settings().killed, null);
 });
+
+test('Kill: a venue that did not connect is reported not closed, and the Kill retries once it is back (QA #6)', async () => {
+  const { s, tick } = await open();
+  await s.order({ sym: 'SOL', side: 'sell', size: 1, venue: 'phoenix' });
+  const phoenix = s.clients.get('phoenix')!;
+  s.clients.delete('phoenix'); // its key is active, but it failed to reconnect
+  s.venueState.set('phoenix', { state: 'error', message: 'Phoenix unreachable' });
+  const { results } = await s.kill('manual');
+  assert.deepEqual(results.map((r) => [r.venue, r.ok]), [['pacifica', true], ['phoenix', false]]);
+  assert.match(results[1]!.error!, /not connected/);
+  assert.equal(s.settings().killed?.pending, true);
+  await tick();
+  assert.equal(s.settings().killed?.pending, true, 'still pending while the venue is down');
+  s.clients.set('phoenix', phoenix);
+  s.venueState.set('phoenix', { state: 'connected', message: null });
+  (s as unknown as { killTriedAt: number }).killTriedAt = 0;
+  await tick();
+  await until(() => s.settings().killed?.pending === false, 5_000);
+  assert.deepEqual(phoenix.state()!.positions, []);
+});
+
+test('Kill and a paper reset mark resting orders cancelled in the journal (QA #10)', async () => {
+  const { s } = await open();
+  const rest = () => s.order({ sym: 'SOL', side: 'buy', size: 1, type: 'limit', price: 98, venue: 'pacifica' });
+  const status = (id: string) => (s.history('orders', 50) as { id: string; status: string }[]).find((r) => r.id === id)!.status;
+  const a = await rest();
+  await s.kill('manual');
+  assert.equal(status(a.id), 'cancelled');
+  s.resume();
+  const b = await rest();
+  await s.resetPaper();
+  assert.equal(status(b.id), 'cancelled');
+});

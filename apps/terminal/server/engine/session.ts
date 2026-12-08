@@ -120,6 +120,7 @@ export class Session {
       if (config.mode === 'paper') {
         const row = get<{ json: string }>('select json from paper_accounts where user_id = ? and venue = ?', this.user.id, v);
         const acct: PaperVenue = row ? JSON.parse(row.json) : newPaperVenue(config.paperBalanceUsd);
+        this.dropResting(v); // paper resting orders live in the client's memory: a new client starts with none
         client = paperClient(
           v,
           this.feed(v),
@@ -459,7 +460,13 @@ export class Session {
         [...this.clients].map(async ([v, c]) => {
           // The cancels run beside the closes: one that fails or hangs (a Phoenix transaction can take 45 s) must
           // not keep a position open.
-          const cancel = c.cancelAll().then(() => null, (e: Error) => `orders not cancelled (${e.message})`);
+          const cancel = c.cancelAll().then(
+            () => {
+              this.dropResting(v);
+              return null;
+            },
+            (e: Error) => `orders not cancelled (${e.message})`,
+          );
           for (let round = 0; round < rounds[v]; round++) {
             const open = c.state()?.positions.filter((p) => p.size !== 0) ?? [];
             if (!open.length) break;
@@ -471,6 +478,9 @@ export class Session {
           return { venue: v, ok: !errors.length, left: left.length > 0, ...(errors.length ? { error: errors.join('; ') } : {}) };
         }),
       );
+      // A venue whose key failed to connect: Flume can neither see nor close what it holds there. It counts as not
+      // closed, and the Kill stays pending so the tick tries again once the venue reconnects.
+      for (const v of this.blind()) out.push({ venue: v, ok: false, left: true, error: `not connected (${this.venueState.get(v)!.message}); its orders and positions were not closed` });
       const pending = out.some((r) => r.left);
       const results = out.map(({ left: _, ...r }) => r);
       this.saveSettings({ killed: { ...killed, pending } });
@@ -486,6 +496,14 @@ export class Session {
       this.killing = false;
       this.killTriedAt = Date.now();
     }
+  }
+  /** Venues with a key that did not connect: what they hold is unknown. */
+  private blind() {
+    return VENUES.filter((v) => !this.clients.has(v) && this.venueState.get(v)!.state === 'error');
+  }
+  /** The venue holds none of this user's resting orders any more (cancelled, or a paper account rebuilt): the journal says so. */
+  private dropResting(v: Venue) {
+    run("update orders set status = 'cancelled', updated_at = ? where user_id = ? and venue = ? and status = 'resting'", Date.now(), this.user.id, v);
   }
   resume() {
     // Resuming over the limit would only be Killed again on the next tick.
@@ -529,7 +547,7 @@ export class Session {
     }
     const day = this.day();
     const s = this.settings();
-    const exposed = [...this.clients.values()].some((c) => (c.state()?.positions ?? []).some((p) => p.size !== 0));
+    const exposed = this.blind().length > 0 || [...this.clients.values()].some((c) => (c.state()?.positions ?? []).some((p) => p.size !== 0));
     if (!s.killed && day.lossUsd >= s.dailyLossUsd) void this.kill('daily_loss');
     else if (day.lossUsd >= 0.7 * s.dailyLossUsd && this.warnedDay !== d) {
       this.warnedDay = d;
