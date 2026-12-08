@@ -72,8 +72,9 @@ export default function Motion() {
     all('[data-scramble]').forEach((el) => {
       if (!el.dataset.scramble || el.dataset.scramble === 'true') el.dataset.scramble = el.textContent ?? '';
     });
+    // No < or > in the noise: they become &lt; and &gt;, the label changes width and a link moves from under the pointer
     const scramble = (el: Element, text = el.getAttribute('data-scramble') ?? '') =>
-      gsap.to(el, { duration: 0.8, overwrite: true, scrambleText: { text, chars: '01<>/_', speed: 0.5 } });
+      gsap.to(el, { duration: 0.8, overwrite: true, scrambleText: { text, chars: '01/_', speed: 0.5 } });
     cleanup.push(() => gsap.killTweensOf('[data-scramble], [data-counter-label], .reel, [data-rail]'));
 
     const ctx = gsap.context(() => {
