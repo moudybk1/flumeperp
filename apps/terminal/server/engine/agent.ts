@@ -78,12 +78,18 @@ export function scalpExits(bias: Bias, entry: number, range: number) {
   return { tp: entry + up * TARGET_ATR * range, sl: entry - up * STOP_ATR * range };
 }
 
-/** Closed candles from the first venue that answers, shared by every plan for `ttlMs`. */
+/**
+ * Closed candles from the first venue that answers, shared by every plan for `ttlMs`, and past it until the next bar
+ * closes: a read made 5 s or more into a bar already holds every closed one. A Pacifica kline read costs about 12 of
+ * the 100 credits a minute it gives an IP.
+ */
 const bars = new Map<string, { at: number; data: Promise<Candle[]> }>();
 export function chart(feeds: MarketFeed[], sym: string, interval: Interval, ttlMs: number): Promise<Candle[]> {
   const key = `${sym}:${interval}`;
   const hit = bars.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.data;
+  const bar = INTERVALS[interval] * 1000;
+  const now = Date.now();
+  if (hit && (now - hit.at < ttlMs || (hit.at % bar >= 5_000 && Math.floor(hit.at / bar) === Math.floor(now / bar)))) return hit.data;
   const closed = (f: MarketFeed) => f.candles(sym, interval).then((cs) => cs.filter((c) => (c.time + INTERVALS[interval]) * 1000 <= Date.now()));
   const data = feeds.slice(1).reduce((p, f) => p.catch(() => closed(f)), closed(feeds[0]!));
   bars.set(key, { at: Date.now(), data });

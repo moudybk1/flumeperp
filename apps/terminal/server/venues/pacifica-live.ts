@@ -1,6 +1,6 @@
 // Pacifica live client (05-API §B.1). Every POST is signed with the user's agent key: the message
 // {type, timestamp, expiry_window, data} with keys sorted at every level, compact JSON, ed25519,
-// base58; the body is flat. Fills come from GET /trades/history, polled every 3 s.
+// base58; the body is flat. Fills come from GET /trades/history, read when the account moves.
 import { randomUUID } from 'node:crypto';
 import { b58encode, type Keypair } from '../crypto.ts';
 import type { Venue } from '../engine/router.ts';
@@ -56,7 +56,7 @@ function venueError(status: number, body: any, signed: boolean): VenueError {
   const reason = String(body?.error ?? body?.message ?? `HTTP ${status}`);
   if (status === 429) return new VenueError('rate_limited', `Pacifica rate-limited the request: ${reason}`);
   if (status === 404 && /account not found/i.test(reason)) return new VenueError('no_account', reason);
-  if (signed && /verification failed|signer_invalid|signature_verification|invalid signature|agent/i.test(`${reason} ${body?.error_id ?? ''}`)) {
+  if (signed && /verification failed|signer_invalid|signature_verification|invalid signature|agent|unauthorized to sign/i.test(`${reason} ${body?.error_id ?? ''}`)) {
     return new VenueError('revoked', `Pacifica refused the agent key: ${reason}`);
   }
   if (status >= 500 || status === 401 || status === 403) return new VenueError('unavailable', `Pacifica unreachable: ${reason}`);
@@ -116,6 +116,7 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
   const seen = new Set<string>();
   const listeners: ((f: VenueFill) => void)[] = [];
   const leverageSet = new Map<string, number>();
+  let fillsRead = ''; // positions and order fills as of the last fills read
   const post = (path: string, type: string, data: Record<string, unknown>) => pacificaPost(o.network, path, signedBody(type, data, o.wallet, o.agent, o.agent.address));
 
   async function refresh(): Promise<AccountState> {
@@ -146,11 +147,18 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
       }),
       at: Date.now(),
     };
+    // A fill moves a position or an order's filled amount. Fills are read only then: /trades/history costs about 10 of
+    // the 100 credits a minute Pacifica gives an IP, and reading it every 5 s alone ran past that.
+    const moved = JSON.stringify([last.positions, last.orders.map((x) => [x.ref, x.filled])]);
+    if (moved !== fillsRead) {
+      fillsRead = moved;
+      void pollFills().catch(() => (fillsRead = '')); // a failed read is tried again on the next refresh
+    }
     return last;
   }
 
   async function pollFills() {
-    const rows = await pacificaGet(o.network, `/trades/history?account=${o.wallet}&start_time=${since}&limit=100`).catch(() => []);
+    const rows = await pacificaGet(o.network, `/trades/history?account=${o.wallet}&start_time=${since}&limit=100`);
     for (const t of rows ?? []) {
       const id = `pacifica:${t.history_id}`;
       if (seen.has(id)) continue;
@@ -176,11 +184,12 @@ export function pacificaLive(o: PacificaOptions): VenueClient {
     venue,
     feeBps: o.builderCode ? (o.builderFeeBps ?? 0) : 0,
     async connect() {
-      const s = await refresh(); // 404 Account not found → no_account
-      // Fills only: the session refreshes the account on its own tick, and asking twice ran past Pacifica's rate limit.
+      await probeAgent(o); // an agent Pacifica does not accept shows as revoked now, not at the first order
+      const s = await refresh(); // 404 Account not found → no_account; reads the fills since the last order
+      // The session refreshes the account on its own tick, which reads fills when the account moves. This catches a fill
+      // that left positions and orders as they were (opened and closed between two ticks).
       // ponytail: reads the first 100 fills per poll, no cursor; follow next_cursor if an account ever fills faster.
-      timer ??= setInterval(() => void pollFills().catch(() => {}), 5_000);
-      void pollFills().catch(() => {}); // the fills since the last order, at once
+      timer ??= setInterval(() => void pollFills().catch(() => {}), 60_000);
       timer.unref();
       return s;
     },
