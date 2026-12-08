@@ -13,6 +13,7 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'flume-test-'));
 const { createSessions } = await import('../server/engine/session.ts');
 const { plansFor } = await import('../server/engine/plans.ts');
 const { userByWallet } = await import('../server/db.ts');
+const { VenueError } = await import('../server/venues/types.ts');
 
 const market = { bid: 99.9, ask: 100.1, live: true, at: () => Date.now() };
 const feedOf = (venue: Venue, lot: number): MarketFeed => ({
@@ -102,4 +103,29 @@ test('pairs: slices under 10 USD are refused; both legs use the coarser lot; a l
   assert.equal(plan().outcome, 'closed');
   assert.deepEqual(sizes(), [0, 0]);
   p.stop();
+});
+
+test('an order that times out after it left is unknown, not refused, and a fill that landed stays filled (QA #7)', async () => {
+  const { s } = await open();
+  const c = s.clients.get('pacifica')!;
+  const place = c.place;
+  const buy = () => s.order({ sym: 'SOL', side: 'buy', size: 1, venue: 'pacifica' });
+  c.place = async (r) => {
+    r.onRef?.(r.clientId);
+    await place(r); // it fills, then the answer is lost
+    throw new VenueError('unavailable', 'Pacifica unreachable: The operation was aborted due to timeout');
+  };
+  assert.equal((await buy()).status, 'filled');
+  c.place = async (r) => {
+    r.onRef?.(r.clientId);
+    throw new VenueError('unavailable', 'Pacifica unreachable: The operation was aborted due to timeout');
+  };
+  assert.equal((await buy()).status, 'unknown');
+  c.place = async () => {
+    throw new VenueError('unavailable', 'Pacifica unreachable: connect ECONNREFUSED'); // before it left
+  };
+  assert.equal((await buy()).status, 'rejected');
+  c.place = place;
+  const rows = s.history('orders', 10) as { status: string }[];
+  assert.deepEqual(rows.map((r) => r.status).sort(), ['filled', 'rejected', 'unknown']);
 });

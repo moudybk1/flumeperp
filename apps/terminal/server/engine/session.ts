@@ -37,7 +37,7 @@ export type OrderRecord = {
   size: number;
   type: 'market' | 'limit';
   price: number | null;
-  status: 'sent' | 'resting' | 'rejected' | 'filled';
+  status: 'sent' | 'resting' | 'rejected' | 'filled' | 'unknown'; // unknown: it left, and no answer came in time; it may still fill
   ref: string | null;
   error?: string;
   route?: Route | null;
@@ -349,6 +349,7 @@ export class Session {
       id, this.user.id, v, o.sym, o.side, size, type, type === 'limit' ? price : null, o.reduceOnly ? 1 : 0, source, planId, routeId, id, now, now,
     );
     const record: OrderRecord = { id, venue: v, sym: o.sym, side: o.side, size, type, price: type === 'limit' ? price : null, status: 'sent', ref: null, route: r };
+    let left = false; // the venue client names the order just before it goes out
     try {
       const res = await client.place({
         sym: o.sym,
@@ -361,16 +362,22 @@ export class Session {
         slippageBps,
         leverage,
         clientId: id,
-        onRef: (ref) => run('update orders set venue_ref = ? where id = ?', ref, id),
+        onRef: (ref) => {
+          left = true;
+          run('update orders set venue_ref = ? where id = ?', ref, id);
+        },
       });
       record.ref = res.ref;
       const filled = get<{ n: number }>('select count(*) n from fills where user_id = ? and order_id = ?', this.user.id, id)!.n > 0;
       record.status = filled ? 'filled' : res.status;
       run("update orders set status = ?, venue_ref = coalesce(?, venue_ref), updated_at = ? where id = ? and status = 'sending'", res.status, res.ref, Date.now(), id);
     } catch (e) {
-      record.status = 'rejected';
+      // A refusal is final. A timeout or a lost answer after the order left is not (Pacifica aborts at 10 s, Phoenix
+      // stops waiting at 45 s): the order is journaled as unknown, and a fill that already landed is never overwritten.
+      const unknown = left && !(e instanceof VenueError && e.code !== 'unavailable');
       record.error = (e as Error).message;
-      run("update orders set status = 'rejected', error = ?, updated_at = ? where id = ?", record.error, Date.now(), id);
+      run("update orders set status = ?, error = ?, updated_at = ? where id = ? and status = 'sending'", unknown ? 'unknown' : 'rejected', record.error, Date.now(), id);
+      record.status = get<{ status: OrderRecord['status'] }>('select status from orders where id = ?', id)!.status;
     }
     event(this.user.id, 'order', { id, venue: v, sym: o.sym, side: o.side, size, source, status: record.status, error: record.error });
     this.push('order', record);

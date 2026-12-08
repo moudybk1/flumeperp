@@ -189,6 +189,8 @@ export function plansFor(s: Session, feed: (v: Venue) => MarketFeed) {
       const o = await s.order({ sym: input.sym, side, size, venue: leg.venue, reduceOnly, slippageBps, leverage: input.leverage }, 'pair', r.id);
       if (o.status === 'rejected') throw new Error(o.error ?? 'refused by the venue');
       if (!reduceOnly) leg.sent += size;
+      // No answer in time: counted as sent, since sending it again could fill it twice, and as a failure.
+      if (o.status === 'unknown') throw new Error(`no answer in time, so Flume does not send it again (${o.error})`);
     } catch (e) {
       if (!reduceOnly) leg.failures++;
       st.errors = push(st.errors, `${NAMES[leg.venue]}: ${errText(e)}`);
